@@ -2,9 +2,15 @@
 
 El workflow de GitHub Pages está en la raíz del repositorio (`.github/workflows/deploy-pages.yml`), fuera de `Ahc_web`, porque GitHub solo detecta workflows en esa ubicación. Publica la web al actualizar `main` y programa la actualización de calendarios y PDF cada 15 minutos (GitHub puede retrasar las ejecuciones programadas).
 
-GitHub Pages solo sirve archivos estáticos. Cada publicación consulta iSquad, conserva las jornadas oficiales y genera un PDF en catalán y castellano por jornada y liga. Cada PDF incluye todos los clubes del grupo, marcadores, descansos, partidos pendientes y los horarios y pistas que se conocen. Los enlaces mantienen su ruta y se renuevan en cada publicación. Los archivos descargados son una copia: hay que descargarlos de nuevo para obtener resultados posteriores.
+GitHub Pages sirve archivos estáticos. La publicación toma el calendario oficial sincronizado y genera un PDF en catalán y castellano para cada jornada y liga. Los PDF incluyen todos los clubes del grupo, marcadores, descansos, partidos pendientes y los horarios y pistas publicados. Los enlaces mantienen su ruta y se renuevan en cada publicación.
 
 Al consultar un equipo, el navegador también comprueba sus resultados en el PDF oficial de iSquad si han pasado al menos cinco minutos desde la última consulta de ese equipo. Mientras la página está visible, repite la comprobación cada cinco minutos. La web puede mostrar marcadores nuevos antes de que GitHub Pages vuelva a generar sus PDF descargables.
+
+## Sincronización desde Windows
+
+La tarea `Amics Handbol - Sincronizar iSquad` lee el portal público de iSquad con Edge minimizado cada 15 minutos. Actualiza el calendario, marcadores, horarios, pistas, los enlaces oficiales a actas de partidos finalizados y las clasificaciones y plantillas que publica el portal. El equipo debe estar encendido, conectado y con la sesión de Windows iniciada. Cuando hay cambios, el sincronizador sube la copia a la rama `isquad-data` y solicita a GitHub Actions que publique esa revisión.
+
+La tarea utiliza la cuenta de GitHub que ya tiene configurada Git Credential Manager. Puede ejecutarse a mano con `npm run sync:isquad` desde `amics-handbol-la-canonja`. El Programador de tareas de Windows muestra la última y la próxima ejecución. El registro queda en `tmp/isquad-windows/run.log`.
 
 Para generar el sitio localmente, ejecuta `npm ci` y `npm run build:pages` con Node.js 22.13 o superior desde `Ahc_web/amics-handbol-la-canonja`. El resultado incluye los archivos `dist/pdfs/` y sus enlaces en `dist/api/data.json`. La publicación de Cloudflare Worker sigue disponible con `npm run deploy` y consulta los datos en directo; la vía alternativa de exportaciones y los PDF se procesan en la compilación de Pages.
 

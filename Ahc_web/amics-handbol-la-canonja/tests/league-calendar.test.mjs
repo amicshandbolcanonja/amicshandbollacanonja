@@ -3,10 +3,34 @@ import test from "node:test";
 import { parseLeagueCalendar } from "../worker/index.js";
 import { createLeagueRoundPdf, roundProgress } from "../scripts/league-pdfs.mjs";
 import { mergeTournament } from "../scripts/isquad-match-results.mjs";
+import { mergePortalTournament } from "../scripts/isquad-portal.mjs";
 import { PDFDocument } from "pdf-lib";
 
 const heading = (number, date = "18-10-2026") => `<tr class="second-table-info"><td><i-t>JORNADA</i-t> ${number} (${date})</td></tr>`;
 const row = (home, away, score = " - ", date = "18/10/2026", state = "") => `<tr data-estado="${state}"><td><div class="nombres-equipos"><a href="equipo.php?id_equipo=${home}">CLUB ${home}</a> - <a href="equipo.php?id_equipo=${away}">CLUB ${away}</a></div></td><td class="marcador"><span>${score}</span></td><td class="fecha"><div>${date}</div><div>18:30</div></td><td class="lugar">Pavelló municipal</td></tr>`;
+
+test("the public portal only exposes an official acta for a finished match", () => {
+  const team = { key: "senior-masculi", id: "222243", league: { tournamentId: "1038562" }, standings: [] };
+  const fixture = {
+    id: 1597517, torneo: 1038562, j: 1, fecha: "2026-11-28 18:30:00", fj: "29-11-2026",
+    l: { id: 222243, n: "AMICS H.C." }, v: { id: 201923, n: "CLUB HANDBOL SANT JUST" },
+    estado: "Finalizado", gl: 33, gv: 29, campo: "Poliesportiu municipal",
+    acta: "https://balonmano.isquad.es/acta_completa_pdf.php?id_partido=1597517",
+  };
+  const next = {
+    ...fixture, id: 1597518, j: 2, estado: "Pendiente", gl: 0, gv: 0, fecha: "2026-12-13 00:00:00",
+    acta: "https://balonmano.isquad.es/acta_completa_pdf.php?id_partido=1597518",
+  };
+  const calendar = { jornadas: 2, partidos: [fixture, next] };
+  const result = mergePortalTournament(team, calendar, null, "2026-12-01T13:00:00.000Z");
+  assert.equal(result.fixtures[0].actaUrl, fixture.acta);
+  assert.equal(result.fixtures[0].time, "18:30");
+  assert.equal(result.fixtures[1].actaUrl, "");
+  assert.equal(result.fixtures[1].homeScore, "");
+  assert.equal(result.fixtures[1].time, "");
+  const mismatchedActa = mergePortalTournament(team, { jornadas: 1, partidos: [{ ...fixture, acta: next.acta }] }, null, "2026-12-01T13:00:00.000Z");
+  assert.equal(mismatchedActa.fixtures[0].actaUrl, "");
+});
 
 test("keeps every club and the official round when a match is postponed", () => {
   const rounds = parseLeagueCalendar(heading(2, "04-10-2026") + row("1", "2", "", "25/10/2026") + row("3", "4", "31 - 29") + heading(3) + row("1", "3", "25 - 24") + row("2", "4"));

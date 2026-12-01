@@ -6,6 +6,8 @@ on:
   schedule:
     - cron: "8,23,38,53 * * * *"
   workflow_dispatch:
+  repository_dispatch:
+    types: [isquad-calendar-updated]
 
 permissions:
   contents: read

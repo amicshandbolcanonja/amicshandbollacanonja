@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import worker, { TEAM_CONFIG } from "../worker/index.js";
 import { embedPlayerPortraits, readSiteAssets } from "./site-images.mjs";
 import { generateLeaguePdfs } from "./league-pdfs.mjs";
-import { copyPublishedLeaguePdfs, loadPublishedCalendar, loadPublishedInstagramPost, loadPublishedLeagueDetails, validateCalendarSnapshot } from "./published-snapshot.mjs";
+import { copyPublishedLeaguePdfs, loadPublishedCalendar, loadPublishedInstagramPost, loadPublishedLeagueDetails, loadWindowsCalendar, validateCalendarSnapshot } from "./published-snapshot.mjs";
 import { makeLeagueDetails, mergeBootstrapResults, readBootstrapLeagueDetails, updateFromPrintableCalendars } from "./isquad-export-sync.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -146,10 +146,33 @@ const event = process.env.GITHUB_EVENT_NAME;
 const allowPublishedFallback = ["push", "workflow_dispatch", "schedule"].includes(event) ||
   (!event && process.env.AHC_USE_PUBLISHED_SNAPSHOT === "1");
 const expectedTeams = new Set(TEAM_CONFIG.map(({ key }) => key));
+let windowsRevision;
+if (event === "repository_dispatch") {
+  const { client_payload: payload } = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8"));
+  windowsRevision = payload?.revision;
+  if (!/^[a-f0-9]{40}$/.test(windowsRevision || "")) throw new Error("Missing verified iSquad snapshot revision");
+}
+const windowsCalendar = event ? await loadWindowsCalendar(expectedTeams, windowsRevision).catch((error) => {
+  if (windowsRevision) throw error;
+  console.warn(`Club calendar snapshot unavailable: ${error.message}`);
+  return null;
+}) : null;
+if (windowsRevision && !windowsCalendar) throw new Error("The requested iSquad snapshot is unavailable");
+
 let data;
 let hasFullRounds;
 let leagueDetails;
-try {
+if (windowsCalendar) {
+  const publicCopy = await loadPublishedCalendar(expectedTeams).catch(() => null);
+  if (publicCopy && Date.parse(publicCopy.data.generatedAt) > Date.parse(windowsCalendar.generatedAt)) {
+    ({ data, hasFullRounds } = publicCopy);
+    if (!hasFullRounds) leagueDetails = await loadPublishedLeagueDetails().catch(() => null);
+  } else {
+    data = windowsCalendar;
+    hasFullRounds = true;
+  }
+  console.log(`Calendar verified by the club's Windows sync: ${data.generatedAt}`);
+} else try {
   const response = await worker.fetch(new Request("https://amics-hc.invalid/api/data"), {}, {});
   if (!response.ok) throw new Error(`Could not fetch club data for the Pages snapshot (${response.status})`);
   data = await response.json();
@@ -230,7 +253,8 @@ console.log(`Built GitHub Pages snapshot in ${distRoot}`);
 
 if (process.env.GITHUB_STEP_SUMMARY) {
   const checkedAt = data.teams.map((team) => Date.parse(team.resultsCheckedAt || data.generatedAt));
-  const current = checkedAt.filter((time) => time >= startedAt).length;
+  const checkedSince = Date.parse(data.windowsSyncStartedAt) || startedAt;
+  const current = checkedAt.filter((time) => time >= checkedSince).length;
   const last = Math.max(...checkedAt.filter(Number.isFinite));
   const formatted = new Intl.DateTimeFormat("es-ES", {
     dateStyle: "long", timeStyle: "short", timeZone: "Europe/Madrid",
@@ -238,7 +262,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   const lines = [
     "## Sincronización de iSquad",
     "",
-    `Equipos consultados en esta ejecución: **${current}/${data.teams.length}**.`,
+    `Equipos consultados en ${data.windowsSyncStartedAt ? "la última sincronización del club" : "esta ejecución"}: **${current}/${data.teams.length}**.`,
     `Consulta más reciente de la copia publicada: ${formatted} (hora peninsular española).`,
   ];
   if (current < data.teams.length) {

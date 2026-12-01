@@ -84,6 +84,24 @@ export async function loadPublishedCalendar(expectedTeams) {
   return { data, hasFullRounds };
 }
 
+export async function loadWindowsCalendar(expectedTeams, revision = "isquad-data") {
+  if (revision !== "isquad-data" && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid iSquad snapshot revision");
+  const url = `https://raw.githubusercontent.com/amicshandbolcanonja/amicshandbollacanonja/${revision}/calendar.json`;
+  const response = await fetch(url, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12000) });
+  if (response.status === 404) return null;
+  if (!response.ok || Number(response.headers.get("content-length")) > 2 * MiB) {
+    throw new Error(`The club calendar snapshot returned HTTP ${response.status} or is too large`);
+  }
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > 2 * MiB) throw new Error("The club calendar snapshot is too large");
+  const data = JSON.parse(new TextDecoder().decode(bytes));
+  validateCalendarSnapshot(data, expectedTeams);
+  if (!Number.isFinite(Date.parse(data.windowsSyncStartedAt)) || Date.parse(data.generatedAt) > Date.now() + 300000) {
+    throw new Error("Invalid time for the club calendar snapshot");
+  }
+  return data;
+}
+
 export async function loadPublishedLeagueDetails() {
   const bytes = await readAsset("./api/league-details.json", "application/json", 2 * MiB);
   return JSON.parse(bytes.toString("utf8"));
