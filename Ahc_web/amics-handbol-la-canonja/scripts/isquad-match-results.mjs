@@ -110,12 +110,12 @@ export function mergeTournament(team, printable, supplemental, sourceUrl) {
   };
 }
 
-export async function fetchPrintableTeam(team, supplemental, getDocument, standardFontDataUrl, fetchPdf = fetch) {
+export async function fetchPrintableTeam(team, supplemental, getDocument, standardFontDataUrl) {
   const tournament = String(team.league?.tournamentId || team.tournamentId || "");
   if (!/^\d{5,12}$/.test(tournament)) throw new Error(`Invalid official tournament for ${team.key}`);
   const url = new URL(EXPORT_URL);
   url.searchParams.set("id", tournament);
-  const response = await fetchPdf(url, {
+  const response = await fetch(url, {
     headers: { accept: "application/pdf" },
     cache: "no-store",
     redirect: "error",

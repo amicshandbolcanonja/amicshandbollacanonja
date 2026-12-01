@@ -31,8 +31,6 @@ jobs:
         run: npm test
         working-directory: Ahc_web/amics-handbol-la-canonja
       - name: Build static site and current calendar data
-        env:
-          AHC_ISQUAD_PDF_SERVICE_URL: https://amics-handbol-la-canonja.dark-jr.chatgpt.site/api/isquad/calendar.pdf
         run: npm run build:pages
         working-directory: Ahc_web/amics-handbol-la-canonja
       - name: Upload Pages artifact
