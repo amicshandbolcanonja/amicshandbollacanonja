@@ -1794,8 +1794,9 @@
             siteData = nextData;
             liveResultAttempts.clear();
             renderData();
-            if (firstLoad && (location.hash === "#equips" || viewFromHash(location.hash))) {
-              document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "start", behavior: "instant" });
+            const anchor = location.hash;
+            if (firstLoad && (anchor === "#equips" || anchor === "#actualitat" || viewFromHash(anchor))) {
+              document.getElementById(anchor.slice(1))?.scrollIntoView({ block: "start", behavior: "instant" });
             }
           }
           calendarLoadFailed = false;
@@ -1918,14 +1919,16 @@
       updateStaticLanguage();
       document.getElementById("year").textContent = String(new Date().getFullYear());
       loadData();
-      if ("IntersectionObserver" in window) {
+      if (location.hash === "#actualitat" || !("IntersectionObserver" in window)) {
+        void loadInstagramProfile();
+      } else {
         const instagramObserver = new IntersectionObserver((entries) => {
           if (!entries.some((entry) => entry.isIntersecting)) return;
           instagramObserver.disconnect();
           loadInstagramProfile();
         }, { rootMargin: "500px 0px" });
         instagramObserver.observe(document.getElementById("actualitat"));
-      } else loadInstagramProfile();
+      }
       window.setInterval(() => { if (document.visibilityState === "visible") void loadData(); }, calendarRefreshInterval);
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState !== "visible") return;
