@@ -6,6 +6,11 @@ import { fetchPrintableTeam, mergeTournament, wasPlayed } from "./isquad-match-r
 const bootstrapDetails = new URL("./data/league-details-2026-11-04.json", import.meta.url);
 const bootstrapResults = new URL("./data/league-results-2026-12-01.json", import.meta.url);
 const standardFontDataUrl = fileURLToPath(new URL("./standard_fonts/", import.meta.resolve("pdfjs-dist/package.json"))).replaceAll("\\", "/");
+const unreachableHostErrors = new Set(["UND_ERR_CONNECT_TIMEOUT", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED"]);
+
+function connectionCode(error) {
+  return error.cause?.code || error.cause?.errors?.[0]?.code || "";
+}
 
 export function makeLeagueDetails(data) {
   return {
@@ -66,13 +71,19 @@ export async function updateFromPrintableCalendars(previous, knownDetails) {
     const results = await Promise.allSettled(batch.map((team) =>
       fetchPrintableTeam(team, supplemental?.[team.key], getDocument, standardFontDataUrl),
     ));
+    if (offset === 0 && results.every((result) =>
+      result.status === "rejected" && unreachableHostErrors.has(connectionCode(result.reason)),
+    )) {
+      const codes = [...new Set(results.map(({ reason }) => connectionCode(reason)))];
+      throw new Error(`The iSquad PDF host was unreachable for the first ${batch.length} tournaments (${codes.join(", ")})`);
+    }
     for (const [index, result] of results.entries()) {
       if (result.status === "fulfilled") {
         teams.push(result.value);
         updated.push(result.value);
       } else {
         const team = batch[index];
-        const code = result.reason.cause?.code || result.reason.cause?.errors?.[0]?.code;
+        const code = connectionCode(result.reason);
         failures.push(`${team.key}: ${result.reason.message}${code ? ` (${code})` : ""}`);
         teams.push({ ...team, resultsCheckedAt: team.resultsCheckedAt || previous.generatedAt });
       }

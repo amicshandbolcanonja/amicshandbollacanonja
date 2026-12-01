@@ -14,4 +14,6 @@ Si el portal HTML de iSquad no está disponible, Pages lee los PDF oficiales de 
 
 Si iSquad solo permite actualizar algunos grupos, la publicación conserva los datos y la fecha de consulta de los demás. Si GitHub Actions pierde el acceso a iSquad, usa la última copia pública. La compilación también puede incorporar la copia oficial verificada que acompaña al código si es más reciente para ese grupo y sigue correspondiendo al mismo torneo. Cada equipo conserva su fecha real de consulta y el navegador sigue comprobando iSquad. Si Instagram no devuelve ninguna publicación, se intenta recuperar la última galería pública del club.
 
+El resumen de cada ejecución de GitHub Actions indica cuántos equipos se consultaron y cuándo se verificó la copia que se publica. Cuando las tres primeras consultas de PDF fallan al resolver el host o establecer la conexión, la compilación conserva la copia verificada y vuelve a intentar la sincronización en la siguiente ejecución.
+
 Para permitir esa alternativa en una compilación local de PowerShell: `$env:AHC_USE_PUBLISHED_SNAPSHOT = '1'; npm run build:pages`.

@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import worker, { TEAM_CONFIG } from "../worker/index.js";
@@ -8,6 +8,7 @@ import { copyPublishedLeaguePdfs, loadPublishedCalendar, loadPublishedInstagramP
 import { makeLeagueDetails, mergeBootstrapResults, readBootstrapLeagueDetails, updateFromPrintableCalendars } from "./isquad-export-sync.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const startedAt = Date.now();
 const distRoot = resolve(projectRoot, "dist");
 if (dirname(distRoot) !== projectRoot || distRoot === projectRoot) {
   throw new Error(`Refusing to write output outside this project: ${distRoot}`);
@@ -226,3 +227,23 @@ await Promise.all([
   writeFile(resolve(distRoot, ".nojekyll"), ""),
 ]);
 console.log(`Built GitHub Pages snapshot in ${distRoot}`);
+
+if (process.env.GITHUB_STEP_SUMMARY) {
+  const checkedAt = data.teams.map((team) => Date.parse(team.resultsCheckedAt || data.generatedAt));
+  const current = checkedAt.filter((time) => time >= startedAt).length;
+  const last = Math.max(...checkedAt.filter(Number.isFinite));
+  const formatted = new Intl.DateTimeFormat("es-ES", {
+    dateStyle: "long", timeStyle: "short", timeZone: "Europe/Madrid",
+  }).format(last);
+  const lines = [
+    "## Sincronización de iSquad",
+    "",
+    `Equipos consultados en esta ejecución: **${current}/${data.teams.length}**.`,
+    `Consulta más reciente de la copia publicada: ${formatted} (hora peninsular española).`,
+  ];
+  if (current < data.teams.length) {
+    lines.push("", "Para los equipos sin conexión se conservan los últimos resultados verificados.");
+    console.warn(`::warning title=Sincronización iSquad::${current}/${data.teams.length} calendarios consultados en esta ejecución`);
+  }
+  await appendFile(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+}
