@@ -1,0 +1,47 @@
+name: Diagnose official iSquad connections
+on:
+  push:
+    branches: [codex/isquad-connectivity]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 7
+    steps:
+      - name: Time official HTTPS requests
+        id: network
+        shell: bash
+        run: |
+          set -u
+          probe() {
+            local label="$1"
+            local url="$2"
+            local report
+            if report=$(curl --ipv4 --http1.1 --silent --show-error --connect-timeout 8 --max-time 12 --output /dev/null --write-out '%{http_code} %{content_type} IP=%{remote_ip} DNS=%{time_namelookup} TCP=%{time_connect} TLS=%{time_appconnect} total=%{time_total}' "$url"); then
+              echo "$label $report"
+            else
+              echo "$label $report curl_exit=$?"
+            fi
+            if [ "$label" = PDF ]; then
+              echo "pdf_status=${report%% *}" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          probe GitHub 'https://api.github.com/repos/amicshandbolcanonja/amicshandbollacanonja'
+          probe Federation 'https://www.fchandbol.cat/'
+          probe PDF 'https://balonmano.isquad.es/imprimir_calendario_v3.php?id=1038562'
+          probe Results 'https://resultadosbalonmano.isquad.es/maqueta/'
+      - uses: actions/checkout@v6
+        if: ${{ steps.network.outputs.pdf_status == '200' }}
+      - uses: actions/setup-node@v6
+        if: ${{ steps.network.outputs.pdf_status == '200' }}
+        with:
+          node-version: 22
+      - name: Import official calendars from this runner
+        if: ${{ steps.network.outputs.pdf_status == '200' }}
+        run: npm ci --omit=dev --ignore-scripts && npm run build:pages
+        working-directory: Ahc_web/amics-handbol-la-canonja
