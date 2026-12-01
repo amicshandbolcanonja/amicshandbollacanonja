@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import worker, { TEAM_CONFIG } from "../worker/index.js";
@@ -136,7 +136,10 @@ const pageWithRelativeImages = sourcePage.replace(
   /\b(src|srcset)="([^"]*)"/g,
   (_, attribute, value) => `${attribute}="${value.replace(/(^|,\s*)\/images\//g, "$1./images/")}"`,
 );
-const page = embedPlayerPortraits(replaceOnce(pageWithRelativeImages, '"/api/data"', '"./api/data.json"'), playerPortraits);
+const pageWithSnapshot = replaceOnce(pageWithRelativeImages, '"/api/data"', '"./api/data.json"');
+const page = embedPlayerPortraits(replaceOnce(pageWithSnapshot,
+  'const liveResultsUrl = "";', 'const liveResultsUrl = "./assets/isquad/isquad-live.mjs";',
+), playerPortraits);
 
 const event = process.env.GITHUB_EVENT_NAME;
 const allowPublishedFallback = event === "push" || event === "workflow_dispatch" ||
@@ -161,7 +164,7 @@ try {
   }
   try {
     const updated = await updateFromPrintableCalendars(previous.data, leagueDetails);
-    hasFullRounds = validateCalendarSnapshot(updated, expectedTeams);
+    hasFullRounds = validateCalendarSnapshot(updated, expectedTeams, { published: true });
     data = updated;
   } catch (exportError) {
     if (!allowPublishedFallback) throw new Error(`Official printable calendars unavailable: ${exportError.message}`, { cause: exportError });
@@ -191,8 +194,18 @@ await Promise.all([
   mkdir(resolve(distRoot, "api"), { recursive: true }),
   ...Array.from(imageDirectories, (directory) => mkdir(resolve(distRoot, "images", directory), { recursive: true })),
 ]);
-if (hasFullRounds) await generateLeaguePdfs(data, distRoot);
-else await copyPublishedLeaguePdfs(data, distRoot);
+const teamsWithAllMatches = data.teams.filter((team) =>
+  team.league.rounds.every((round) => Array.isArray(round.fixtures) && Array.isArray(round.byes)),
+);
+await generateLeaguePdfs({ ...data, teams: teamsWithAllMatches }, distRoot);
+if (!hasFullRounds) {
+  await copyPublishedLeaguePdfs({ teams: data.teams.filter((team) => !teamsWithAllMatches.includes(team)) }, distRoot);
+}
+
+const liveAssets = resolve(distRoot, "assets/isquad");
+const pdfJsAssets = resolve(liveAssets, "pdfjs");
+const pdfJsPackage = dirname(fileURLToPath(import.meta.resolve("pdfjs-dist/package.json")));
+await mkdir(pdfJsAssets, { recursive: true });
 await Promise.all([
   writeFile(resolve(distRoot, "index.html"), page, "utf8"),
   writeFile(resolve(distRoot, "api/data.json"), `${JSON.stringify(data)}\n`, "utf8"),
@@ -200,6 +213,11 @@ await Promise.all([
   ...siteImages.map(({ file, bytes }) => writeFile(resolve(distRoot, "images", file), bytes)),
   writeFile(resolve(distRoot, "api/instagram.json"), JSON.stringify(instagramSnapshot.post) + "\n", "utf8"),
   ...instagramSnapshot.downloadedImages.map(({ imageFile, imageBytes }) => writeFile(resolve(distRoot, "images", imageFile), imageBytes)),
+  ...["isquad-live.mjs", "isquad-match-results.mjs", "isquad-calendar-pdf.mjs"].map((file) =>
+    copyFile(resolve(projectRoot, "scripts", file), resolve(liveAssets, file))),
+  ...["pdf.min.mjs", "pdf.worker.min.mjs"].map((file) => copyFile(resolve(pdfJsPackage, "build", file), resolve(pdfJsAssets, file))),
+  copyFile(resolve(pdfJsPackage, "LICENSE"), resolve(pdfJsAssets, "LICENSE")),
+  cp(resolve(pdfJsPackage, "standard_fonts"), resolve(pdfJsAssets, "standard_fonts"), { recursive: true }),
   writeFile(resolve(distRoot, ".nojekyll"), ""),
 ]);
 console.log(`Built GitHub Pages snapshot in ${distRoot}`);

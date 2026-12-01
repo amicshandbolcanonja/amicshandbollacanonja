@@ -49,7 +49,8 @@ export async function createLeagueRoundPdf(data, team, round, language = "es") {
   const title = `Jornada ${String(round.number).padStart(2, "0")}`;
   const category = ca ? team.nameCa : team.nameEs;
   const competition = ca ? team.competitionCa : team.competitionEs;
-  const updated = new Intl.DateTimeFormat(ca ? "ca-ES" : "es-ES", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Madrid" }).format(new Date(data.generatedAt));
+  const updatedAt = new Date(team.resultsCheckedAt || data.generatedAt);
+  const updated = new Intl.DateTimeFormat(ca ? "ca-ES" : "es-ES", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Madrid" }).format(updatedAt);
   const printable = data.sourceMode === "isquad-printable" && data.detailsGeneratedAt;
   const detailsDate = printable
     ? new Intl.DateTimeFormat(ca ? "ca-ES" : "es-ES", { dateStyle: "short", timeZone: "Europe/Madrid" }).format(new Date(data.detailsGeneratedAt))
@@ -61,8 +62,8 @@ export async function createLeagueRoundPdf(data, team, round, language = "es") {
   pdf.setAuthor(data.club);
   pdf.setSubject(`${labels.all}. ${team.league.sourceUrl}`);
   pdf.setLanguage(ca ? "ca-ES" : "es-ES");
-  pdf.setCreationDate(new Date(data.generatedAt));
-  pdf.setModificationDate(new Date(data.generatedAt));
+  pdf.setCreationDate(updatedAt);
+  pdf.setModificationDate(updatedAt);
   let page;
   let y;
   const text = (value, x, baseline, size = 10, font = regular, color = INK) => page.drawText(clean(value), { x, y: baseline, size, font, color });

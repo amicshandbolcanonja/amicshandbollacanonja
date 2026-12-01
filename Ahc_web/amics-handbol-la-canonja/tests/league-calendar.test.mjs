@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseLeagueCalendar } from "../worker/index.js";
 import { createLeagueRoundPdf, roundProgress } from "../scripts/league-pdfs.mjs";
-import { mergeTournament } from "../scripts/isquad-export-sync.mjs";
+import { mergeTournament } from "../scripts/isquad-match-results.mjs";
 import { PDFDocument } from "pdf-lib";
 
 const heading = (number, date = "18-10-2026") => `<tr class="second-table-info"><td><i-t>JORNADA</i-t> ${number} (${date})</td></tr>`;

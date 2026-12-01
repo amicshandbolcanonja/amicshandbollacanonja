@@ -1,8 +1,4 @@
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { fileURLToPath } from "node:url";
-
 const maxPdfBytes = 2 * 1024 * 1024;
-const standardFontDataUrl = fileURLToPath(new URL("./standard_fonts/", import.meta.resolve("pdfjs-dist/package.json"))).replaceAll("\\", "/");
 const roundHeading = /^JORNADA\s+(\d+)\s*\((\d{1,2})[-/](\d{1,2})[-/](\d{4})\)$/i;
 const lineTolerance = 0.85;
 // TCPDF aligns each score near the first line of its team cells, even when
@@ -159,7 +155,7 @@ function completeRounds(rounds) {
   return result;
 }
 
-export async function parsePrintableCalendar(bytes) {
+export async function parsePrintableCalendar(bytes, getDocument, standardFontDataUrl) {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength > maxPdfBytes ||
       new TextDecoder().decode(bytes.subarray(0, 5)) !== "%PDF-") {
     throw new Error("Invalid iSquad printable calendar PDF");

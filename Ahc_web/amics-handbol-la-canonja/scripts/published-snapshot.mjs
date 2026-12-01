@@ -65,6 +65,7 @@ export function validateCalendarSnapshot(data, expectedTeams, { published = fals
 
   for (const team of data.teams) {
     for (const round of team.league.rounds) {
+      if (Array.isArray(round.fixtures) && Array.isArray(round.byes)) continue;
       const progress = round.progress;
       if (!progress || ![progress.total, progress.played, progress.pending].every((count) => Number.isSafeInteger(count) && count >= 0) ||
           progress.played + progress.pending !== progress.total || typeof progress.complete !== "boolean" ||
