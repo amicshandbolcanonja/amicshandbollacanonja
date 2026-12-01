@@ -45,7 +45,8 @@ export async function updateFromPrintableCalendars(previous, knownDetails) {
         updated.push(result.value);
       } else {
         const team = batch[index];
-        failures.push(`${team.key}: ${result.reason.message}`);
+        const code = result.reason.cause?.code || result.reason.cause?.errors?.[0]?.code;
+        failures.push(`${team.key}: ${result.reason.message}${code ? ` (${code})` : ""}`);
         teams.push({ ...team, resultsCheckedAt: team.resultsCheckedAt || previous.generatedAt });
       }
     }
