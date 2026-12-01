@@ -5,7 +5,7 @@ import worker, { TEAM_CONFIG } from "../worker/index.js";
 import { embedPlayerPortraits, readSiteAssets } from "./site-images.mjs";
 import { generateLeaguePdfs } from "./league-pdfs.mjs";
 import { copyPublishedLeaguePdfs, loadPublishedCalendar, loadPublishedInstagramPost, loadPublishedLeagueDetails, validateCalendarSnapshot } from "./published-snapshot.mjs";
-import { makeLeagueDetails, readBootstrapLeagueDetails, updateFromPrintableCalendars } from "./isquad-export-sync.mjs";
+import { makeLeagueDetails, mergeBootstrapResults, readBootstrapLeagueDetails, updateFromPrintableCalendars } from "./isquad-export-sync.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const distRoot = resolve(projectRoot, "dist");
@@ -142,7 +142,7 @@ const page = embedPlayerPortraits(replaceOnce(pageWithSnapshot,
 ), playerPortraits);
 
 const event = process.env.GITHUB_EVENT_NAME;
-const allowPublishedFallback = event === "push" || event === "workflow_dispatch" ||
+const allowPublishedFallback = ["push", "workflow_dispatch", "schedule"].includes(event) ||
   (!event && process.env.AHC_USE_PUBLISHED_SNAPSHOT === "1");
 const expectedTeams = new Set(TEAM_CONFIG.map(({ key }) => key));
 let data;
@@ -162,15 +162,20 @@ try {
     const bootstrap = await readBootstrapLeagueDetails();
     leagueDetails = bootstrap?.generatedAt === detailsGeneratedAt ? bootstrap : null;
   }
+  const restored = await mergeBootstrapResults(previous.data, leagueDetails);
+  const baseline = restored || previous.data;
   try {
-    const updated = await updateFromPrintableCalendars(previous.data, leagueDetails);
+    const updated = await updateFromPrintableCalendars(baseline, leagueDetails);
     hasFullRounds = validateCalendarSnapshot(updated, expectedTeams, { published: true });
     data = updated;
   } catch (exportError) {
-    if (!allowPublishedFallback) throw new Error(`Official printable calendars unavailable: ${exportError.message}`, { cause: exportError });
+    if (!restored && !allowPublishedFallback) {
+      throw new Error(`Official printable calendars unavailable: ${exportError.message}`, { cause: exportError });
+    }
     console.warn(`Official printable calendars unavailable: ${exportError.message}`);
-    ({ data, hasFullRounds } = previous);
-    console.warn(`Reusing published calendar data from ${data.generatedAt}`);
+    data = baseline;
+    hasFullRounds = validateCalendarSnapshot(data, expectedTeams, { published: true });
+    if (!restored) console.warn(`Reusing published calendar data from ${data.generatedAt}`);
   }
 }
 if (hasFullRounds) leagueDetails = makeLeagueDetails(data);

@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { fetchPrintableTeam, wasPlayed } from "./isquad-match-results.mjs";
+import { fetchPrintableTeam, mergeTournament, wasPlayed } from "./isquad-match-results.mjs";
 
 const bootstrapDetails = new URL("./data/league-details-2026-11-04.json", import.meta.url);
+const bootstrapResults = new URL("./data/league-results-2026-12-01.json", import.meta.url);
 const standardFontDataUrl = fileURLToPath(new URL("./standard_fonts/", import.meta.resolve("pdfjs-dist/package.json"))).replaceAll("\\", "/");
 
 export function makeLeagueDetails(data) {
@@ -26,6 +27,32 @@ export async function readBootstrapLeagueDetails() {
     if (error.code !== "ENOENT") throw error;
     return null;
   }
+}
+
+export async function mergeBootstrapResults(previous, knownDetails) {
+  const { teams: saved } = JSON.parse(await readFile(bootstrapResults, "utf8"));
+  const detailsGeneratedAt = previous.detailsGeneratedAt || previous.generatedAt;
+  const supplemental = knownDetails?.generatedAt === detailsGeneratedAt ? knownDetails.teams : null;
+  let updated = 0;
+  const teams = previous.teams.map((team) => {
+    const candidate = saved[team.key];
+    const checkedAt = team.resultsCheckedAt || previous.generatedAt;
+    const retained = { ...team, resultsCheckedAt: checkedAt };
+    if (!candidate || candidate.tournamentId !== team.league.tournamentId || !(Date.parse(candidate.checkedAt) > Date.parse(checkedAt))) {
+      return retained;
+    }
+    try {
+      const merged = mergeTournament(team, candidate, supplemental?.[team.key], team.league.printableUrl);
+      updated++;
+      return { ...merged, resultsCheckedAt: candidate.checkedAt };
+    } catch (error) {
+      console.warn(`Keeping published results for ${team.key}: ${error.message}`);
+      return retained;
+    }
+  });
+  if (!updated) return null;
+  console.log(`Restored verified iSquad results for ${updated}/${teams.length} teams`);
+  return { ...previous, teams, generatedAt: new Date().toISOString(), detailsGeneratedAt, sourceMode: "isquad-printable" };
 }
 
 export async function updateFromPrintableCalendars(previous, knownDetails) {
