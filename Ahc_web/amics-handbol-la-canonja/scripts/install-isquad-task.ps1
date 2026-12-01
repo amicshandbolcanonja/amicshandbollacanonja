@@ -4,8 +4,8 @@ $project = Split-Path -Parent $PSScriptRoot
 $entryPoint = Join-Path $PSScriptRoot 'sync-isquad-windows.mjs'
 $runtime = Join-Path $project 'tmp\isquad-windows'
 $log = Join-Path $runtime 'run.log'
-$node = (Get-Command node.exe -CommandType Application).Source
-$shell = (Get-Command powershell.exe -CommandType Application).Source
+$node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+$shell = (Get-Command powershell.exe -CommandType Application | Select-Object -First 1).Source
 
 if (!(Test-Path -LiteralPath (Join-Path $project 'node_modules\playwright-core\package.json'))) {
     throw 'Install the project dependencies with npm ci before registering the sync.'
@@ -20,7 +20,7 @@ if ($existing -and $existing.Actions.Arguments -notlike '*sync-isquad-windows.mj
 $nodePath = $node.Replace("'", "''")
 $scriptPath = $entryPoint.Replace("'", "''")
 $logPath = $log.Replace("'", "''")
-$command = "& '$nodePath' '$scriptPath' *>> '$logPath'; exit `$LASTEXITCODE"
+$command = "`$ErrorActionPreference='Stop'; & '$nodePath' '$scriptPath' *>> '$logPath'; exit `$LASTEXITCODE"
 $arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command "' + $command + '"'
 $action = New-ScheduledTaskAction -Execute $shell -Argument $arguments -WorkingDirectory $project
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 15)
