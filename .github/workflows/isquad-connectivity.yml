@@ -32,6 +32,8 @@ jobs:
             fi
           }
           probe GitHub 'https://api.github.com/repos/amicshandbolcanonja/amicshandbollacanonja'
+          probe Pages 'https://amicshandbolcanonja.github.io/amicshandbollacanonja/api/data.json'
+          probe ClubSite 'https://amics-handbol-la-canonja.woollycivet3.chatgpt.site/api/data'
           probe Federation 'https://www.fchandbol.cat/'
           probe PDF 'https://balonmano.isquad.es/imprimir_calendario_v3.php?id=1038562'
           probe Results 'https://resultadosbalonmano.isquad.es/maqueta/'
