@@ -13,6 +13,7 @@ const MAX_SOURCE_RETRY_MS = 60000;
 const BADGE_URL = "https://balonmano.isquad.es/images/afiliacion_clubs/100639/square_73326d626f6b37737763.jpg";
 const INSTAGRAM_EMBED_URL = "https://www.instagram.com/amicshandbolcanonja/embed/";
 const INSTAGRAM_CACHE_TTL_SECONDS = 900;
+const MAX_CALENDAR_PDF_BYTES = 2 * 1024 * 1024;
 
 // Cloudflare's default Cache API is disabled in Sites Workers. Keep the latest
 // successful sync in this isolate's memory and share concurrent refreshes.
@@ -36,6 +37,7 @@ export const TEAM_CONFIG = [
   { id: "222252", key: "infantil-mixt", category: "3084", competition: "211830", tournament: "1038778", nameCa: "Infantil mixt", nameEs: "Infantil mixto", competitionCa: "Segona Catalana infantil mixta", competitionEs: "Segunda Catalana infantil mixta" },
   { id: "225572", key: "infantil-masculi", category: "3083", competition: "211829", tournament: "1038753", nameCa: "Infantil masculí", nameEs: "Infantil masculino", competitionCa: "Primera Catalana infantil masculina", competitionEs: "Primera Catalana infantil masculina" },
 ];
+const calendarTournaments = new Set(TEAM_CONFIG.map(({ tournament }) => tournament));
 
 const namedEntities = {
   amp: "&", apos: "'", quot: '"', lt: "<", gt: ">", nbsp: " ",
@@ -600,6 +602,45 @@ function jsonResponse(value, status = 200) {
   });
 }
 
+async function getCalendarExport(searchParams) {
+  const [id] = searchParams.getAll("id");
+  if (!calendarTournaments.has(id) || [...searchParams].length !== 1) {
+    return jsonResponse({ error: "Unknown club tournament" }, 404);
+  }
+  const official = new URL("/imprimir_calendario_v3.php", ACTA_ORIGIN);
+  official.searchParams.set("id", id);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(official.href, {
+      headers: { accept: "application/pdf" },
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/pdf") ||
+        Number(response.headers.get("content-length")) > MAX_CALENDAR_PDF_BYTES) {
+      await response.body?.cancel();
+      return jsonResponse({ error: "Unexpected official calendar response", upstreamStatus: response.status }, 502);
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > MAX_CALENDAR_PDF_BYTES || new TextDecoder().decode(bytes.subarray(0, 5)) !== "%PDF-") {
+      throw new Error("Official export is not a valid PDF");
+    }
+    return new Response(bytes, {
+      headers: {
+        "content-type": "application/pdf",
+        "cache-control": "public, max-age=120",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  } catch (error) {
+    console.error("Official calendar export unavailable", id, error.message);
+    return jsonResponse({ error: "Official calendar export unavailable" }, 502);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function getData(forceRefresh) {
   if (!forceRefresh && cachedData && Date.now() - cachedAt < CACHE_TTL_SECONDS * 1000) {
     return cachedData;
@@ -697,6 +738,8 @@ export default {
     void ctx;
     const url = new URL(request.url);
     if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+
+    if (url.pathname === "/api/isquad/calendar.pdf") return getCalendarExport(url.searchParams);
 
     if (url.pathname === "/api/data") {
       try {

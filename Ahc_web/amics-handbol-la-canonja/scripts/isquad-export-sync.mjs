@@ -58,13 +58,32 @@ export async function mergeBootstrapResults(previous, knownDetails) {
 export async function updateFromPrintableCalendars(previous, knownDetails) {
   const detailsGeneratedAt = previous.detailsGeneratedAt || previous.generatedAt;
   const supplemental = knownDetails?.generatedAt === detailsGeneratedAt ? knownDetails.teams : null;
+  const serviceUrl = process.env.AHC_ISQUAD_PDF_SERVICE_URL;
+  const endpoint = serviceUrl ? new URL(serviceUrl) : null;
+  if (endpoint && (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)) {
+    throw new Error("The club's iSquad PDF endpoint must be a plain HTTPS URL");
+  }
+  const fetchPdf = endpoint ? async (official, options) => {
+    const url = new URL(endpoint);
+    url.searchParams.set("id", official.searchParams.get("id"));
+    try {
+      const response = await fetch(url, options);
+      if (response.ok) return response;
+      await response.body?.cancel();
+      console.warn(`The club's iSquad PDF service returned HTTP ${response.status} for tournament ${url.searchParams.get("id")}`);
+    } catch (error) {
+      console.warn(`The club's iSquad PDF service could not be reached: ${error.message}`);
+    }
+    return fetch(official, { ...options, signal: AbortSignal.timeout(20000) });
+  } : undefined;
+  if (endpoint) console.log("Reading official iSquad PDF exports through the club service");
   const teams = [];
   const failures = [];
   const updated = [];
   for (let offset = 0; offset < previous.teams.length; offset += 3) {
     const batch = previous.teams.slice(offset, offset + 3);
     const results = await Promise.allSettled(batch.map((team) =>
-      fetchPrintableTeam(team, supplemental?.[team.key], getDocument, standardFontDataUrl),
+      fetchPrintableTeam(team, supplemental?.[team.key], getDocument, standardFontDataUrl, fetchPdf),
     ));
     for (const [index, result] of results.entries()) {
       if (result.status === "fulfilled") {
