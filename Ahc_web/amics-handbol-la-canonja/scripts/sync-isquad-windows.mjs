@@ -120,8 +120,10 @@ async function run() {
     try {
       data = await updateFromPrintableCalendars(data, details, missed);
     } catch (error) {
-      if (local) await dispatch(revision);
-      if (missed.size === data.teams.length) throw error;
+      if (missed.size === data.teams.length) {
+        if (local) await dispatch(revision);
+        throw error;
+      }
       console.warn(`Keeping unverified groups from the last snapshot: ${error.message}`);
     }
   }

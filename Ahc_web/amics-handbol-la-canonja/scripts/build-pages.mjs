@@ -174,7 +174,7 @@ const needsDetails = !data || data.teams.some((team) => needsClubDetails(team, d
 if (needsDetails) {
   const live = await optionalCalendar("Live calendars unavailable", async () => {
     const snapshot = await buildData(data);
-    validateCalendarSnapshot(snapshot, expectedTeams);
+    validateCalendarSnapshot(snapshot, expectedTeams, { published: true });
     return snapshot;
   });
   data = mergeCalendarSnapshots(data, live);
