@@ -18,8 +18,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
+      - name: Check public iSquad connectivity
+        run: curl --fail --silent --show-error --connect-timeout 8 --max-time 15 --output /dev/null https://resultadosbalonmano.isquad.es/maqueta/
       - name: Check out repository
         uses: actions/checkout@v6
       - name: Set up Node.js
@@ -30,7 +32,7 @@ jobs:
         run: npm ci --include=dev --ignore-scripts
         working-directory: Ahc_web/amics-handbol-la-canonja
       - name: Install Chromium for iSquad
-        run: npx --no-install playwright-core install --with-deps chromium
+        run: npx --no-install playwright-core install --only-shell chromium
         working-directory: Ahc_web/amics-handbol-la-canonja
       - name: Check official rounds and PDF generation
         run: npm test
