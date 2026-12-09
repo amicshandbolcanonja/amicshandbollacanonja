@@ -4,6 +4,7 @@ import { parseLeagueCalendar } from "../worker/index.js";
 import { createLeagueRoundPdf, roundProgress } from "../scripts/league-pdfs.mjs";
 import { mergeTournament } from "../scripts/isquad-match-results.mjs";
 import { mergePortalTournament } from "../scripts/isquad-portal.mjs";
+import { mergeCalendarSnapshots } from "../scripts/calendar-sync.mjs";
 import { PDFDocument } from "pdf-lib";
 
 const heading = (number, date = "18-10-2026") => `<tr class="second-table-info"><td><i-t>JORNADA</i-t> ${number} (${date})</td></tr>`;
@@ -93,6 +94,34 @@ test("an official venue swap moves team identities and discards the previous ven
     date: "", time: "", venue: "",
   }]);
   assert.deepEqual(updated.league.rounds[0].fixtures, updated.fixtures);
+});
+
+test("a newly published result keeps newer venue, standings and roster data from the club feed", () => {
+  const first = "2026-12-01T10:00:00Z";
+  const second = "2026-12-01T10:15:00Z";
+  const third = "2026-12-01T10:30:00Z";
+  const fixture = { homeName: "CLUB 1", awayName: "CLUB 2", homeId: "1", awayId: "2", round: 1 };
+  const makeTeam = (match, resultsCheckedAt, detailsCheckedAt, players, rosterCheckedAt) => ({
+    key: "senior-masculi", clubLabel: "CLUB 1", standings: [{ name: "CLUB 1", isClub: true }],
+    standingsCheckedAt: detailsCheckedAt, rosterCheckedAt, players, fixtures: [match], resultsCheckedAt, detailsCheckedAt,
+    league: { tournamentId: "1038562", rounds: [{ number: 1, fixtures: [match], byes: [] }] },
+  });
+  const club = makeTeam({ ...fixture, venue: "Nou pavelló", time: "16:00", state: "pending" }, second, second, ["Júlia"], second);
+  const actaUrl = "https://balonmano.isquad.es/acta_completa_pdf.php?id_partido=42";
+  const published = makeTeam({ ...fixture, venue: "Antic pavelló", homeScore: "0", awayScore: "0", state: "played", actaUrl },
+    third, first, ["Maria"], first);
+  const resultSnapshot = { generatedAt: third, teams: [published] };
+  const clubSnapshot = { generatedAt: second, teams: [club] };
+  for (const [before, after] of [[clubSnapshot, resultSnapshot], [resultSnapshot, clubSnapshot]]) {
+    const [merged] = mergeCalendarSnapshots(before, after).teams;
+    assert.equal(merged.fixtures[0].venue, "Nou pavelló");
+    assert.equal(merged.fixtures[0].time, "16:00");
+    assert.equal(merged.fixtures[0].state, "played");
+    assert.equal(merged.fixtures[0].actaUrl, actaUrl);
+    assert.deepEqual(merged.players, ["Júlia"]);
+    assert.equal(Date.parse(merged.resultsCheckedAt), Date.parse(third));
+    assert.equal(merged.standingsCheckedAt, second);
+  }
 });
 
 test("PDF generation paginates long names and records the publication time", async () => {

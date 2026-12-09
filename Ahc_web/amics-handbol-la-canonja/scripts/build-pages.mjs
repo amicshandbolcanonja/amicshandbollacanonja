@@ -1,11 +1,12 @@
 import { appendFile, copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import worker, { TEAM_CONFIG } from "../worker/index.js";
+import { buildData, TEAM_CONFIG } from "../worker/index.js";
 import { embedPlayerPortraits, readSiteAssets } from "./site-images.mjs";
 import { generateLeaguePdfs } from "./league-pdfs.mjs";
 import { copyPublishedLeaguePdfs, loadPublishedCalendar, loadPublishedInstagramPost, loadPublishedLeagueDetails, loadWindowsCalendar, validateCalendarSnapshot } from "./published-snapshot.mjs";
 import { makeLeagueDetails, mergeBootstrapResults, readBootstrapLeagueDetails, updateFromPrintableCalendars } from "./isquad-export-sync.mjs";
+import { mergeCalendarSnapshots, needsClubDetails, resultsCheckTime } from "./calendar-sync.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const startedAt = Date.now();
@@ -143,8 +144,7 @@ const page = embedPlayerPortraits(replaceOnce(pageWithSnapshot,
 ), playerPortraits);
 
 const event = process.env.GITHUB_EVENT_NAME;
-const allowPublishedFallback = ["push", "workflow_dispatch", "schedule"].includes(event) ||
-  (!event && process.env.AHC_USE_PUBLISHED_SNAPSHOT === "1");
+const allowPublishedFallback = Boolean(event) || process.env.AHC_USE_PUBLISHED_SNAPSHOT === "1";
 const expectedTeams = new Set(TEAM_CONFIG.map(({ key }) => key));
 let windowsRevision;
 if (event === "repository_dispatch") {
@@ -152,63 +152,65 @@ if (event === "repository_dispatch") {
   windowsRevision = payload?.revision;
   if (!/^[a-f0-9]{40}$/.test(windowsRevision || "")) throw new Error("Missing verified iSquad snapshot revision");
 }
-const windowsCalendar = event ? await loadWindowsCalendar(expectedTeams, windowsRevision).catch((error) => {
-  if (windowsRevision) throw error;
-  console.warn(`Club calendar snapshot unavailable: ${error.message}`);
-  return null;
-}) : null;
-if (windowsRevision && !windowsCalendar) throw new Error("The requested iSquad snapshot is unavailable");
+async function optionalCalendar(label, load) {
+  try { return await load(); }
+  catch (error) {
+    console.warn(`${label}: ${error.message}`);
+    return null;
+  }
+}
 
-let data;
-let hasFullRounds;
+const [publicCopy, windowsCalendar, requestedCalendar] = await Promise.all([
+  optionalCalendar("Published calendar unavailable", () => loadPublishedCalendar(expectedTeams)),
+  event ? optionalCalendar("Club calendar snapshot unavailable", () => loadWindowsCalendar(expectedTeams)) : null,
+  windowsRevision ? optionalCalendar("Requested calendar revision unavailable", () => loadWindowsCalendar(expectedTeams, windowsRevision)) : null,
+]);
+let data = mergeCalendarSnapshots(windowsCalendar, requestedCalendar);
+data = mergeCalendarSnapshots(data, publicCopy?.data);
 let leagueDetails;
-if (windowsCalendar) {
-  const publicCopy = await loadPublishedCalendar(expectedTeams).catch(() => null);
-  if (publicCopy && Date.parse(publicCopy.data.generatedAt) > Date.parse(windowsCalendar.generatedAt)) {
-    ({ data, hasFullRounds } = publicCopy);
-    if (!hasFullRounds) leagueDetails = await loadPublishedLeagueDetails().catch(() => null);
-  } else {
-    data = windowsCalendar;
-    hasFullRounds = true;
-  }
-  console.log(`Calendar verified by the club's Windows sync: ${data.generatedAt}`);
-} else try {
-  const response = await worker.fetch(new Request("https://amics-hc.invalid/api/data"), {}, {});
-  if (!response.ok) throw new Error(`Could not fetch club data for the Pages snapshot (${response.status})`);
-  data = await response.json();
-  hasFullRounds = validateCalendarSnapshot(data, expectedTeams);
-} catch (error) {
-  console.warn(`Live calendars unavailable: ${error.message}`);
-  const previous = await loadPublishedCalendar(expectedTeams);
-  const detailsGeneratedAt = previous.data.detailsGeneratedAt || previous.data.generatedAt;
-  leagueDetails = await loadPublishedLeagueDetails().catch(() => null);
-  if (leagueDetails?.generatedAt !== detailsGeneratedAt) {
+
+const recentSince = startedAt - 15 * 60 * 1000;
+const needsDetails = !data || data.teams.some((team) => needsClubDetails(team, data, recentSince));
+if (needsDetails) {
+  const live = await optionalCalendar("Live calendars unavailable", async () => {
+    const snapshot = await buildData(data);
+    validateCalendarSnapshot(snapshot, expectedTeams);
+    return snapshot;
+  });
+  data = mergeCalendarSnapshots(data, live);
+}
+if (!data) throw new Error("No verified iSquad calendar is available");
+
+let hasFullRounds = validateCalendarSnapshot(data, expectedTeams, { published: true });
+if (!hasFullRounds) {
+  leagueDetails = await optionalCalendar("Published match details unavailable", loadPublishedLeagueDetails);
+  if (leagueDetails?.generatedAt !== (data.detailsGeneratedAt || data.generatedAt)) {
     const bootstrap = await readBootstrapLeagueDetails();
-    leagueDetails = bootstrap?.generatedAt === detailsGeneratedAt ? bootstrap : null;
+    leagueDetails = bootstrap?.generatedAt === (data.detailsGeneratedAt || data.generatedAt) ? bootstrap : null;
   }
-  const restored = await mergeBootstrapResults(previous.data, leagueDetails);
-  const baseline = restored || previous.data;
+}
+const restored = await mergeBootstrapResults(data, leagueDetails);
+if (restored) data = restored;
+const staleResults = new Set(data.teams.filter((team) => resultsCheckTime(team, data) < recentSince).map(({ key }) => key));
+if (staleResults.size) {
   try {
-    const updated = await updateFromPrintableCalendars(baseline, leagueDetails);
-    hasFullRounds = validateCalendarSnapshot(updated, expectedTeams, { published: true });
-    data = updated;
+    data = await updateFromPrintableCalendars(data, leagueDetails, staleResults);
   } catch (exportError) {
-    if (!restored && !allowPublishedFallback) {
+    if (!restored && !allowPublishedFallback && staleResults.size === data.teams.length) {
       throw new Error(`Official printable calendars unavailable: ${exportError.message}`, { cause: exportError });
     }
     console.warn(`Official printable calendars unavailable: ${exportError.message}`);
-    data = baseline;
-    hasFullRounds = validateCalendarSnapshot(data, expectedTeams, { published: true });
-    if (!restored) console.warn(`Reusing published calendar data from ${data.generatedAt}`);
   }
 }
+hasFullRounds = validateCalendarSnapshot(data, expectedTeams, { published: true });
 if (hasFullRounds) leagueDetails = makeLeagueDetails(data);
 
 let instagramSnapshot = await fetchLatestInstagramPost();
-if (!instagramSnapshot.post.permalink) {
+if (!instagramSnapshot.post.permalink || !instagramSnapshot.post.images.length ||
+    instagramSnapshot.downloadedImages.length < instagramSnapshot.post.images.length) {
   try {
     const previous = await loadPublishedInstagramPost();
-    if (previous) {
+    if (previous && (!instagramSnapshot.post.permalink || previous.downloadedImages.length)) {
       instagramSnapshot = previous;
       console.warn("Reusing the published Instagram post");
     }
@@ -252,9 +254,8 @@ await Promise.all([
 console.log(`Built GitHub Pages snapshot in ${distRoot}`);
 
 if (process.env.GITHUB_STEP_SUMMARY) {
-  const checkedAt = data.teams.map((team) => Date.parse(team.resultsCheckedAt || data.generatedAt));
-  const checkedSince = Date.parse(data.windowsSyncStartedAt) || startedAt;
-  const current = checkedAt.filter((time) => time >= checkedSince).length;
+  const checkedAt = data.teams.map((team) => resultsCheckTime(team, data));
+  const current = checkedAt.filter((time) => time >= recentSince).length;
   const last = Math.max(...checkedAt.filter(Number.isFinite));
   const formatted = new Intl.DateTimeFormat("es-ES", {
     dateStyle: "long", timeStyle: "short", timeZone: "Europe/Madrid",
@@ -262,12 +263,12 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   const lines = [
     "## Sincronización de iSquad",
     "",
-    `Equipos consultados en ${data.windowsSyncStartedAt ? "la última sincronización del club" : "esta ejecución"}: **${current}/${data.teams.length}**.`,
+    `Equipos con resultados verificados en los últimos 15 minutos: **${current}/${data.teams.length}**.`,
     `Consulta más reciente de la copia publicada: ${formatted} (hora peninsular española).`,
   ];
   if (current < data.teams.length) {
     lines.push("", "Para los equipos sin conexión se conservan los últimos resultados verificados.");
-    console.warn(`::warning title=Sincronización iSquad::${current}/${data.teams.length} calendarios consultados en esta ejecución`);
+    console.warn(`::warning title=Sincronización iSquad::${current}/${data.teams.length} calendarios verificados en los últimos 15 minutos`);
   }
   await appendFile(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
 }

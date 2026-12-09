@@ -6,6 +6,7 @@ import { TEAM_CONFIG } from "../worker/index.js";
 import { syncPublicPortal } from "./isquad-portal.mjs";
 import { makeLeagueDetails, updateFromPrintableCalendars } from "./isquad-export-sync.mjs";
 import { loadPublishedCalendar, loadPublishedLeagueDetails, validateCalendarSnapshot } from "./published-snapshot.mjs";
+import { mergeCalendarSnapshots, resultsCheckTime } from "./calendar-sync.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const runtime = resolve(project, "tmp/isquad-windows");
@@ -15,7 +16,7 @@ const remote = "https://github.com/amicshandbolcanonja/amicshandbollacanonja.git
 const feedBranch = "refs/heads/isquad-data";
 const expected = new Set(TEAM_CONFIG.map(({ key }) => key));
 const startedAt = new Date().toISOString();
-const heartbeatMs = 6 * 60 * 60 * 1000;
+const heartbeatMs = 30 * 60 * 1000;
 
 function git(args, input) {
   return execFileSync("git", args, {
@@ -34,9 +35,14 @@ function priorFeed() {
   if (!branch) return { revision: "", data: null };
   feedGit(["fetch", "--no-tags", remote, feedBranch]);
   const revision = feedGit(["rev-parse", "FETCH_HEAD"]);
-  const data = JSON.parse(feedGit(["show", `${revision}:calendar.json`]));
-  validateCalendarSnapshot(data, expected);
-  return { revision, data };
+  try {
+    const data = JSON.parse(feedGit(["show", `${revision}:calendar.json`]));
+    validateCalendarSnapshot(data, expected);
+    return { revision, data };
+  } catch (error) {
+    console.warn(`The club feed needs to be restored: ${error.message}`);
+    return { revision, data: null };
+  }
 }
 
 function calendarContent(data) {
@@ -95,14 +101,29 @@ async function run() {
   await mkdir(runtime, { recursive: true });
   feedGit(["init", "--bare", "--quiet"]);
   const { revision, data: local } = priorFeed();
-  const previous = local || (await loadPublishedCalendar(expected)).data;
-  let data;
+  const published = await loadPublishedCalendar(expected).catch((error) => {
+    if (!local) throw error;
+    console.warn(`Published calendar unavailable: ${error.message}`);
+    return null;
+  });
+  const previous = mergeCalendarSnapshots(local, published?.data);
+  let data = previous;
   try {
     data = await syncPublicPortal(previous);
   } catch (error) {
     console.warn(`Public iSquad portal unavailable: ${error.message}`);
-    const details = local ? makeLeagueDetails(local) : await loadPublishedLeagueDetails().catch(() => null);
-    data = await updateFromPrintableCalendars(previous, details);
+  }
+  const missed = new Set(data.teams.filter((team) => resultsCheckTime(team, data) < Date.parse(startedAt)).map(({ key }) => key));
+  if (missed.size) {
+    const fullRounds = validateCalendarSnapshot(data, expected, { published: true });
+    const details = fullRounds ? makeLeagueDetails(data) : await loadPublishedLeagueDetails().catch(() => null);
+    try {
+      data = await updateFromPrintableCalendars(data, details, missed);
+    } catch (error) {
+      if (local) await dispatch(revision);
+      if (missed.size === data.teams.length) throw error;
+      console.warn(`Keeping unverified groups from the last snapshot: ${error.message}`);
+    }
   }
   validateCalendarSnapshot(data, expected);
   data.windowsSyncStartedAt = startedAt;

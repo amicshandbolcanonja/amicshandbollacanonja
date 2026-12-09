@@ -793,6 +793,8 @@
       let instagramPostData = null;
       let instagramCaptionExpanded = false;
       let instagramImageIndex = 0;
+      let instagramLoading = false;
+      let lastInstagramLoad = 0;
 
       const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
       const normalizePlayerName = (value) => String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -1068,6 +1070,8 @@
       }
 
       async function loadInstagramProfile() {
+        if (instagramLoading) return;
+        instagramLoading = true;
         try {
           const response = await fetch("./api/instagram.json", { cache: "no-store", signal: AbortSignal.timeout?.(15000) });
           if (!response.ok) throw new Error("Instagram snapshot unavailable");
@@ -1094,7 +1098,7 @@
             url.searchParams.set("v", shortcode);
             return url.href;
           });
-          instagramPostData = {
+          const nextPost = {
             permalink: candidate.href,
             caption: typeof payload.caption === "string" ? payload.caption.trim() : "",
             publishedAt: typeof payload.publishedAt === "string" ? payload.publishedAt : "",
@@ -1102,11 +1106,24 @@
             images: versionedImages,
             image: versionedImages[0] || "",
           };
-          instagramImageIndex = 0;
+          if (instagramPostData?.permalink !== nextPost.permalink) {
+            instagramImageIndex = 0;
+            instagramCaptionExpanded = false;
+          } else {
+            const { imageRatio, ...currentPost } = instagramPostData;
+            if (JSON.stringify(currentPost) === JSON.stringify(nextPost)) return;
+            nextPost.imageRatio = imageRatio;
+          }
+          instagramPostData = nextPost;
           renderInstagramPost();
         } catch {
-          instagramStatusKey = "error";
-          updateInstagramStatus();
+          if (!instagramPostData) {
+            instagramStatusKey = "error";
+            updateInstagramStatus();
+          }
+        } finally {
+          instagramLoading = false;
+          lastInstagramLoad = Date.now();
         }
       }
 
@@ -1789,7 +1806,7 @@
           if (!response.ok) throw new Error("data unavailable");
           const nextData = await response.json();
           if (!Array.isArray(nextData?.teams) || !nextData.teams.length || !Number.isFinite(Date.parse(nextData.generatedAt))) throw new Error("invalid calendar");
-          if (nextData.generatedAt !== siteData?.generatedAt) {
+          if (!siteData || Date.parse(nextData.generatedAt) > Date.parse(siteData.generatedAt)) {
             const firstLoad = !siteData;
             siteData = nextData;
             liveResultAttempts.clear();
@@ -1929,11 +1946,19 @@
         }, { rootMargin: "500px 0px" });
         instagramObserver.observe(document.getElementById("actualitat"));
       }
-      window.setInterval(() => { if (document.visibilityState === "visible") void loadData(); }, calendarRefreshInterval);
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState !== "visible") return;
+      function refreshVisibleData() {
         if (Date.now() - lastLoad >= calendarRefreshInterval) void loadData();
         else void refreshLiveResults();
+        if (lastInstagramLoad && Date.now() - lastInstagramLoad >= calendarRefreshInterval) void loadInstagramProfile();
+      }
+      window.setInterval(() => { if (document.visibilityState === "visible") refreshVisibleData(); }, calendarRefreshInterval);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") refreshVisibleData();
+      });
+      window.addEventListener("online", () => {
+        if (document.visibilityState !== "visible") return;
+        void loadData();
+        if (lastInstagramLoad) void loadInstagramProfile();
       });
     })();
   </script>

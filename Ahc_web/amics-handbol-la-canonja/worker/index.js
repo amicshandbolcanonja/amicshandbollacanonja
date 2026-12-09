@@ -13,6 +13,7 @@ const MAX_SOURCE_RETRY_MS = 60000;
 const BADGE_URL = "https://balonmano.isquad.es/images/afiliacion_clubs/100639/square_73326d626f6b37737763.jpg";
 const INSTAGRAM_EMBED_URL = "https://www.instagram.com/amicshandbolcanonja/embed/";
 const INSTAGRAM_CACHE_TTL_SECONDS = 900;
+const PUBLISHED_SITE = "https://amicshandbolcanonja.github.io/amicshandbollacanonja/";
 
 // Cloudflare's default Cache API is disabled in Sites Workers. Keep the latest
 // successful sync in this isolate's memory and share concurrent refreshes.
@@ -520,18 +521,21 @@ async function fetchFormalActas(tournamentId) {
   }
 }
 
-async function buildData() {
+export async function buildData(previous) {
   const clubHtml = await fetchHtml(CLUB_URL);
   const clubRows = parseClubTeams(clubHtml);
   const currentIds = new Set(clubRows.map((team) => team.id));
   const currentSeasonTeams = TEAM_CONFIG.filter((team) => currentIds.has(team.id));
   const byId = new Map(clubRows.map((team) => [team.id, team]));
+  const previousTeams = new Map(previous?.teams.map((team) => [team.key, team]));
 
-  const teams = await mapLimit(currentSeasonTeams, 3, async (team) => {
+  const refreshed = await mapLimit(currentSeasonTeams, 3, async (team) => {
+    const saved = previousTeams.get(team.key);
+    const currentTournament = saved?.league?.tournamentId || team.tournament;
     const hasScorersPage = team.key === "senior-masculi";
     const [rosterResult, scheduleResult, scorersResult] = await Promise.allSettled([
       fetchHtml(pageUrlForTeam(team)),
-      fetchTeamCalendar(team),
+      fetchTeamCalendar({ ...team, tournament: currentTournament }),
       hasScorersPage ? fetchHtml(statisticsUrlForTeam(team)) : Promise.resolve(""),
     ]);
     const sourceRow = byId.get(team.id);
@@ -550,6 +554,13 @@ async function buildData() {
     }
     const scorersHtml = scorersResult.status === "fulfilled" ? scorersResult.value : "";
     const scorers = scorersHtml ? parseTeamScorers(scorersHtml, team) : [];
+    const standings = parseStandings(standingsResult || rosterHtml, { ...team, clubLabel: sourceRow?.clubLabel ?? "Amics H.C." });
+    const staff = rosterHtml ? parseStaff(rosterHtml) : [];
+    const rosterAvailable = Boolean(roster.players.length || roster.guests.length || staff.length);
+    const scorersAvailable = hasScorersPage && /tabla_goleadores/i.test(scorersHtml);
+    const standingsAvailable = standings.some(({ isClub }) => isClub);
+    const savedGroup = String(currentTournament) === String(schedule.tournamentId) ? saved : undefined;
+    const checkedAt = new Date().toISOString();
     return {
       ...team,
       clubLabel: sourceRow?.clubLabel ?? "Amics H.C.",
@@ -557,13 +568,13 @@ async function buildData() {
       teamUrl: pageUrlForTeam(team),
       standingsUrl: classificationUrlForTeam(team, schedule.tournamentId),
       tournamentId: schedule.tournamentId,
-      standings: parseStandings(standingsResult || rosterHtml, { ...team, clubLabel: sourceRow?.clubLabel ?? "Amics H.C." }),
-      players: roster.players,
-      guests: roster.guests,
-      staff: rosterHtml ? parseStaff(rosterHtml) : [],
-      scorers,
-      scorersAvailable: hasScorersPage && /tabla_goleadores/i.test(scorersHtml),
-      topScorers: parseTopScorers(scorers),
+      standings: standingsAvailable ? standings : savedGroup?.standings || [],
+      players: rosterAvailable ? roster.players : savedGroup?.players || [],
+      guests: rosterAvailable ? roster.guests : savedGroup?.guests || [],
+      staff: rosterAvailable ? staff : savedGroup?.staff || [],
+      scorers: scorersAvailable ? scorers : savedGroup?.scorers || [],
+      scorersAvailable: scorersAvailable || Boolean(savedGroup?.scorersAvailable),
+      topScorers: scorersAvailable ? parseTopScorers(scorers) : savedGroup?.topScorers || [],
       scorersUrl: hasScorersPage ? statisticsUrlForTeam(team) : "",
       // Keep the official round for postponed fixtures, using the team page
       // only as a source for matching acta links and as a calendar fallback.
@@ -574,10 +585,21 @@ async function buildData() {
         sourceUrl: calendarUrlForTeam(team, schedule.tournamentId),
         rounds: (schedule.rounds || []).map((round) => ({ ...round, fixtures: addFormalActas(round.fixtures, formalActas) })),
       },
-      rosterAvailable: rosterResult.status === "fulfilled",
+      rosterAvailable: rosterAvailable || Boolean(savedGroup?.rosterAvailable),
       scheduleAvailable: scheduleResult.status === "fulfilled",
+      ...(schedule.tournamentId ? { resultsCheckedAt: checkedAt, detailsCheckedAt: checkedAt } : {}),
+      standingsCheckedAt: standingsAvailable ? checkedAt : savedGroup?.standingsCheckedAt,
+      rosterCheckedAt: rosterAvailable ? checkedAt : savedGroup?.rosterCheckedAt,
+      scorersCheckedAt: scorersAvailable ? checkedAt : savedGroup?.scorersCheckedAt,
     };
   });
+  const current = new Map(refreshed.map((team) => [team.key, team]));
+  const teams = TEAM_CONFIG.map(({ key }) => {
+    const team = current.get(key);
+    const retained = previousTeams.get(key);
+    if (team?.scheduleAvailable || !retained) return team;
+    return { ...retained, resultsCheckedAt: retained.resultsCheckedAt || previous.generatedAt };
+  }).filter(Boolean);
 
   return {
     club: "Amics Handbol La Canonja",
@@ -586,6 +608,7 @@ async function buildData() {
     generatedAt: new Date().toISOString(),
     teams,
     sourceAvailable: true,
+    sourceMode: "isquad-html",
   };
 }
 
@@ -600,17 +623,42 @@ function jsonResponse(value, status = 200) {
   });
 }
 
+function completeCalendar(data) {
+  const teams = new Set(TEAM_CONFIG.map(({ key }) => key));
+  return Number.isFinite(Date.parse(data?.generatedAt)) && data.teams?.length === teams.size &&
+    data.teams.every(({ key, scheduleAvailable, league }) => teams.delete(key) && scheduleAvailable && league?.rounds?.length);
+}
+
+async function publishedJson(path) {
+  const response = await fetch(new URL(path, PUBLISHED_SITE), { signal: AbortSignal.timeout(10000), redirect: "error" });
+  if (!response.ok) throw new Error(`The published fallback returned HTTP ${response.status}`);
+  return response.json();
+}
+
 async function getData(forceRefresh) {
   if (!forceRefresh && cachedData && Date.now() - cachedAt < CACHE_TTL_SECONDS * 1000) {
     return cachedData;
   }
   if (inFlightRefresh) return inFlightRefresh;
 
-  const refresh = buildData()
+  const refresh = buildData(cachedData)
     .then((data) => {
+      if (!completeCalendar(data)) {
+        throw new Error("iSquad did not return all configured calendars");
+      }
       cachedData = data;
       cachedAt = Date.now();
       return data;
+    })
+    .catch(async (error) => {
+      if (!cachedData) {
+        const published = await publishedJson("api/data.json");
+        if (!completeCalendar(published)) throw error;
+        cachedData = published;
+      }
+      cachedAt = Date.now();
+      console.warn("Using the last verified calendar:", error.message);
+      return cachedData;
     })
     .finally(() => {
       if (inFlightRefresh === refresh) inFlightRefresh = null;

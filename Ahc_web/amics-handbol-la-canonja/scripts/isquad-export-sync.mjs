@@ -60,14 +60,15 @@ export async function mergeBootstrapResults(previous, knownDetails) {
   return { ...previous, teams, generatedAt: new Date().toISOString(), detailsGeneratedAt, sourceMode: "isquad-printable" };
 }
 
-export async function updateFromPrintableCalendars(previous, knownDetails) {
+export async function updateFromPrintableCalendars(previous, knownDetails, selected = new Set(previous.teams.map(({ key }) => key))) {
+  const candidates = previous.teams.filter(({ key }) => selected.has(key));
+  if (!candidates.length) return previous;
   const detailsGeneratedAt = previous.detailsGeneratedAt || previous.generatedAt;
   const supplemental = knownDetails?.generatedAt === detailsGeneratedAt ? knownDetails.teams : null;
-  const teams = [];
   const failures = [];
-  const updated = [];
-  for (let offset = 0; offset < previous.teams.length; offset += 3) {
-    const batch = previous.teams.slice(offset, offset + 3);
+  const updated = new Map();
+  for (let offset = 0; offset < candidates.length; offset += 3) {
+    const batch = candidates.slice(offset, offset + 3);
     const results = await Promise.allSettled(batch.map((team) =>
       fetchPrintableTeam(team, supplemental?.[team.key], getDocument, standardFontDataUrl),
     ));
@@ -79,19 +80,19 @@ export async function updateFromPrintableCalendars(previous, knownDetails) {
     }
     for (const [index, result] of results.entries()) {
       if (result.status === "fulfilled") {
-        teams.push(result.value);
-        updated.push(result.value);
+        updated.set(result.value.key, result.value);
       } else {
         const team = batch[index];
         const code = connectionCode(result.reason);
         failures.push(`${team.key}: ${result.reason.message}${code ? ` (${code})` : ""}`);
-        teams.push({ ...team, resultsCheckedAt: team.resultsCheckedAt || previous.generatedAt });
       }
     }
   }
-  if (!updated.length) throw new Error(failures.join(" | "));
+  if (!updated.size) throw new Error(failures.join(" | "));
   if (failures.length) console.warn(`Keeping published results for ${failures.join(" | ")}`);
-  const matches = updated.flatMap((team) => team.league.rounds).flatMap((round) => round.fixtures);
-  console.log(`Imported ${updated.length}/${teams.length} official iSquad PDFs: ${matches.length} matches, ${matches.filter(wasPlayed).length} results`);
+  const matches = [...updated.values()].flatMap((team) => team.league.rounds).flatMap((round) => round.fixtures);
+  const teams = previous.teams.map((team) => updated.get(team.key) ||
+    { ...team, resultsCheckedAt: team.resultsCheckedAt || previous.generatedAt });
+  console.log(`Imported ${updated.size}/${candidates.length} official iSquad PDFs: ${matches.length} matches, ${matches.filter(wasPlayed).length} results`);
   return { ...previous, teams, generatedAt: new Date().toISOString(), detailsGeneratedAt, sourceMode: "isquad-printable" };
 }

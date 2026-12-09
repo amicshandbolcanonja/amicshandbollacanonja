@@ -129,6 +129,19 @@ function readPortalResponse(page, tournament, type, timeout, teamId) {
   }, { timeout });
 }
 
+function navigatePortal(page, team, view) {
+  return page.goto(portalPage(team, view), { waitUntil: "domcontentloaded", timeout: 15000 }).then((response) => {
+    if (response && !response.ok()) throw new PortalResponseError(response.status());
+  });
+}
+
+class PortalResponseError extends Error {
+  constructor(status) {
+    super(`iSquad portal returned HTTP ${status}`);
+    this.limited = status === 403 || status === 429;
+  }
+}
+
 function portalPage(team, view) {
   const state = new URLSearchParams({
     v: view, t: "17", am: "0", s: "1", se: "0", temp: "2627", id: team.league.tournamentId,
@@ -178,13 +191,15 @@ export async function syncPublicPortal(previous) {
           const [calendar, classification] = await Promise.all([
             readPortalResponse(page, tournament, "torneo", 15000),
             readPortalResponse(page, tournament, "clasificacion", 9000).catch(() => null),
-            page.goto(portalPage(team, "jornada"), { waitUntil: "domcontentloaded", timeout: 15000 }),
+            navigatePortal(page, team, "jornada"),
           ]);
-          limited = calendar.status() === 429 || calendar.status() === 403 || classification?.status() === 429;
-          if (!calendar.ok()) throw new Error(`iSquad returned HTTP ${calendar.status()}`);
-          result = mergePortalTournament(team, await calendar.json(), classification?.ok() ? await classification.json() : null, new Date().toISOString());
+          if (!calendar.ok()) throw new PortalResponseError(calendar.status());
+          limited = classification?.status() === 429 || classification?.status() === 403;
+          const standings = classification?.ok() ? await classification.json().catch(() => null) : null;
+          result = mergePortalTournament(team, await calendar.json(), standings, new Date().toISOString());
           updated++;
         } catch (error) {
+          limited ||= error.limited === true;
           console.warn(`${team.key}: ${error.message.split("\n")[0]}`);
         }
         if (!limited && result !== team) {
@@ -192,7 +207,7 @@ export async function syncPublicPortal(previous) {
           try {
             const [roster] = await Promise.all([
               readPortalResponse(page, tournament, "plantilla", 12000, String(team.id)),
-              page.goto(portalPage(team, "equipo"), { waitUntil: "domcontentloaded", timeout: 15000 }),
+              navigatePortal(page, team, "equipo"),
             ]);
             limited = roster.status() === 429 || roster.status() === 403;
             if (roster.ok()) result = mergePublicRoster(result, await roster.json(), new Date().toISOString());
@@ -202,7 +217,7 @@ export async function syncPublicPortal(previous) {
               try {
                 const [scorers] = await Promise.all([
                   readPortalResponse(scorerPage, tournament, "goleadores", 12000),
-                  scorerPage.goto(portalPage(team, "goleadoras"), { waitUntil: "domcontentloaded", timeout: 15000 }),
+                  navigatePortal(scorerPage, team, "goleadoras"),
                 ]);
                 limited = scorers.status() === 429 || scorers.status() === 403;
                 if (scorers.ok()) result = mergePublicScorers(result, await scorers.json(), new Date().toISOString());
@@ -211,6 +226,7 @@ export async function syncPublicPortal(previous) {
               }
             }
           } catch (error) {
+            limited ||= error.limited === true;
             console.warn(`${team.key} public team details: ${error.message.split("\n")[0]}`);
           }
         }

@@ -67,7 +67,7 @@ export function mergeTournament(team, printable, supplemental, sourceUrl) {
       // Fixture details depend on who hosts. Club identities and crests follow each side.
       const details = sameVenueMatch || oneMatch(supplemental?.[round.number] || [], match, context);
       // Without an explicit final status, a printed 0–0 can be a placeholder.
-      const hasExportScore = hasResult(match) && Number(match.homeScore) + Number(match.awayScore) > 0;
+      const hasExportScore = wasPlayed(match) || (hasResult(match) && Number(match.homeScore) + Number(match.awayScore) > 0);
       const result = hasExportScore ? match : sameVenueMatch && wasPlayed(sameVenueMatch) ? sameVenueMatch : null;
       const merged = {
         ...oldMatch,
@@ -84,8 +84,8 @@ export function mergeTournament(team, printable, supplemental, sourceUrl) {
         homeScore: result ? String(result.homeScore) : "",
         awayScore: result ? String(result.awayScore) : "",
         state: result ? "played" : sameVenueMatch?.state === "suspended" ? "suspended" : "pending",
-        actaUrl: result && sameVenueMatch && String(result.homeScore) === String(sameVenueMatch.homeScore) &&
-          String(result.awayScore) === String(sameVenueMatch.awayScore) ? sameVenueMatch.actaUrl || "" : "",
+        actaUrl: result?.actaUrl || (result && sameVenueMatch && String(result.homeScore) === String(sameVenueMatch.homeScore) &&
+          String(result.awayScore) === String(sameVenueMatch.awayScore) ? sameVenueMatch.actaUrl || "" : ""),
       };
       for (const name of [merged.homeName, merged.awayName]) {
         const key = nameKey(name);
@@ -96,7 +96,7 @@ export function mergeTournament(team, printable, supplemental, sourceUrl) {
       return merged;
     });
     if (seenClubFixtures.size !== oldClubFixtures.length) throw new Error(`Missing club fixture in ${context}`);
-    const previousPlayed = before.progress?.played ?? before.fixtures.filter(wasPlayed).length;
+    const previousPlayed = before.fixtures?.filter(wasPlayed).length ?? before.progress.played;
     if (fixtures.filter(wasPlayed).length < previousPlayed) throw new Error(`Result count decreased in ${context}`);
     return { ...before, ...round, date: round.date || before.date, fixtures, byes: round.byes.map(displayName) };
   });

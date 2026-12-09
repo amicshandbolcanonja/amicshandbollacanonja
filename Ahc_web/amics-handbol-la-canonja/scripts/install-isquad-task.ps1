@@ -23,8 +23,12 @@ $logPath = $log.Replace("'", "''")
 $command = "`$ErrorActionPreference='Stop'; & '$nodePath' '$scriptPath' *>> '$logPath'; exit `$LASTEXITCODE"
 $arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command "' + $command + '"'
 $action = New-ScheduledTaskAction -Execute $shell -Argument $arguments -WorkingDirectory $project
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 15)
-$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$triggers = @(
+    (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 15))
+    (New-ScheduledTaskTrigger -AtLogOn -User $identity)
+)
+$principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
 $settingsOptions = @{
     StartWhenAvailable = $true
     MultipleInstances = 'IgnoreNew'
@@ -34,6 +38,6 @@ $settingsOptions = @{
 }
 $settings = New-ScheduledTaskSettingsSet @settingsOptions
 $description = 'Sincroniza los calendarios publicos de iSquad y solicita la publicacion de GitHub Pages.'
-$task = New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description $description
+$task = New-ScheduledTask -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description $description
 Register-ScheduledTask -TaskName $taskName -TaskPath '\' -InputObject $task -Force | Out-Null
 Get-ScheduledTaskInfo -TaskName $taskName -TaskPath '\' | Select-Object TaskName, NextRunTime
