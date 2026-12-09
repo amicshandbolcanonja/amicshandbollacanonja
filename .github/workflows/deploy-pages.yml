@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-22.04-arm
     steps:
       - name: Check public iSquad connectivity
         run: curl --fail --silent --show-error --connect-timeout 8 --max-time 15 --output /dev/null https://resultadosbalonmano.isquad.es/maqueta/
