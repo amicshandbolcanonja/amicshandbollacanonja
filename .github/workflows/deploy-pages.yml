@@ -26,8 +26,11 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Install PDF generator dependencies
-        run: npm ci --omit=dev --ignore-scripts
+      - name: Install project dependencies
+        run: npm ci --include=dev --ignore-scripts
+        working-directory: Ahc_web/amics-handbol-la-canonja
+      - name: Install Chromium for iSquad
+        run: npx --no-install playwright-core install --with-deps chromium
         working-directory: Ahc_web/amics-handbol-la-canonja
       - name: Check official rounds and PDF generation
         run: npm test
@@ -41,6 +44,7 @@ jobs:
           path: Ahc_web/amics-handbol-la-canonja/dist
 
   deploy:
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:

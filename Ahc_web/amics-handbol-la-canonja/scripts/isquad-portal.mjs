@@ -174,9 +174,11 @@ function mergePublicScorers(team, payload, checkedAt) {
     scorersAvailable: true, scorersUrl: portalPage(team, "goleadoras"), scorersCheckedAt: checkedAt };
 }
 
-export async function syncPublicPortal(previous) {
+export async function syncPublicPortal(previous, { headless = false } = {}) {
   const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({ channel: "msedge", headless: false, args: ["--start-minimized"] });
+  const browser = await chromium.launch(headless
+    ? { headless: true }
+    : { channel: "msedge", headless: false, args: ["--start-minimized"] });
   let updated = 0;
   let limited = false;
   const teams = [];
@@ -240,5 +242,6 @@ export async function syncPublicPortal(previous) {
   if (!updated) throw new Error("No official calendar could be read from the public iSquad portal");
   const generatedAt = new Date().toISOString();
   console.log(`Read ${updated}/${teams.length} calendars, including public match documents and standings where available`);
-  return { ...previous, teams, generatedAt, detailsGeneratedAt: generatedAt, sourceMode: "isquad-portal" };
+  const { windowsSyncStartedAt, ...snapshot } = previous;
+  return { ...snapshot, teams, generatedAt, detailsGeneratedAt: generatedAt, sourceMode: "isquad-portal" };
 }

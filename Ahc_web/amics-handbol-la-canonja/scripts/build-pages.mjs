@@ -7,6 +7,7 @@ import { generateLeaguePdfs } from "./league-pdfs.mjs";
 import { copyPublishedLeaguePdfs, loadPublishedCalendar, loadPublishedInstagramPost, loadPublishedLeagueDetails, loadWindowsCalendar, validateCalendarSnapshot } from "./published-snapshot.mjs";
 import { makeLeagueDetails, mergeBootstrapResults, readBootstrapLeagueDetails, updateFromPrintableCalendars } from "./isquad-export-sync.mjs";
 import { mergeCalendarSnapshots, needsClubDetails, resultsCheckTime } from "./calendar-sync.mjs";
+import { syncPublicPortal } from "./isquad-portal.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const startedAt = Date.now();
@@ -170,6 +171,15 @@ data = mergeCalendarSnapshots(data, publicCopy?.data);
 let leagueDetails;
 
 const recentSince = startedAt - 15 * 60 * 1000;
+if (process.env.GITHUB_ACTIONS === "true" && data && (event === "workflow_dispatch" || data.teams.some((team) =>
+  resultsCheckTime(team, data) < recentSince || needsClubDetails(team, data, recentSince)))) {
+  const portal = await optionalCalendar("Public iSquad portal unavailable in GitHub Actions", async () => {
+    const snapshot = await syncPublicPortal(data, { headless: true });
+    validateCalendarSnapshot(snapshot, expectedTeams, { published: true });
+    return snapshot;
+  });
+  data = mergeCalendarSnapshots(data, portal);
+}
 const needsDetails = !data || data.teams.some((team) => needsClubDetails(team, data, recentSince));
 if (needsDetails) {
   const live = await optionalCalendar("Live calendars unavailable", async () => {
@@ -256,6 +266,7 @@ console.log(`Built GitHub Pages snapshot in ${distRoot}`);
 if (process.env.GITHUB_STEP_SUMMARY) {
   const checkedAt = data.teams.map((team) => resultsCheckTime(team, data));
   const current = checkedAt.filter((time) => time >= recentSince).length;
+  const verifiedInRun = checkedAt.filter((time) => time >= startedAt).length;
   const last = Math.max(...checkedAt.filter(Number.isFinite));
   const formatted = new Intl.DateTimeFormat("es-ES", {
     dateStyle: "long", timeStyle: "short", timeZone: "Europe/Madrid",
@@ -264,6 +275,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     "## Sincronización de iSquad",
     "",
     `Equipos con resultados verificados en los últimos 15 minutos: **${current}/${data.teams.length}**.`,
+    `Equipos con resultados verificados durante esta ejecución: **${verifiedInRun}/${data.teams.length}**.`,
     `Consulta más reciente de la copia publicada: ${formatted} (hora peninsular española).`,
   ];
   if (current < data.teams.length) {
