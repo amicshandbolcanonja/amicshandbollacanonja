@@ -8,6 +8,111 @@ import { copyPublishedLeaguePdfs, loadPublishedCalendar, loadPublishedInstagramP
 import { makeLeagueDetails, mergeBootstrapResults, readBootstrapLeagueDetails, updateFromPrintableCalendars } from "./isquad-export-sync.mjs";
 import { mergeCalendarSnapshots, needsClubDetails, resultsCheckTime } from "./calendar-sync.mjs";
 
+const madridClock = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/Madrid", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+function vespraKickoff(line) {
+  const match = /^(DTSTART(?:;TZID=Europe\/Madrid)?):(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(line || "");
+  if (!match) return null;
+  const [, property, year, month, day, hour, minute, seconds, utc] = match;
+  if (utc ? property !== "DTSTART" : property === "DTSTART") return null;
+  const date = `${year}-${month}-${day}`;
+  const time = `${hour}:${minute}`;
+  const parsed = new Date(`${date}T${time}:${seconds}Z`);
+  if (!Number.isFinite(+parsed) || !parsed.toISOString().startsWith(`${date}T${time}`)) return null;
+  if (!utc) return { date, time };
+  const parts = Object.fromEntries(madridClock.formatToParts(parsed).map(({ type, value }) => [type, value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+}
+
+function readVespraEvents(body) {
+  const lines = body.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
+  if (lines[0] !== "BEGIN:VCALENDAR" || !lines.includes("END:VCALENDAR")) throw new Error("Invalid Vespra calendar");
+  const matches = new Map();
+  let event;
+  for (const line of lines) {
+    if (line === "BEGIN:VEVENT") event = [];
+    else if (line === "END:VEVENT" && event) {
+      const id = /^UID:vespra-match-(\d+)@vespra\.app$/.exec(event.find((field) => field.startsWith("UID:")) || "")?.[1];
+      if (id) {
+        if (matches.has(id)) throw new Error("Repeated Vespra fixture ID");
+        const confirmed = event.includes("STATUS:CONFIRMED");
+        const kickoff = confirmed && vespraKickoff(event.find((field) => field.startsWith("DTSTART")));
+        const summary = confirmed && event.find((field) => field.startsWith("SUMMARY:"));
+        const score = summary && /^SUMMARY:\s*(?:🤾\s*)?(.+?)\s+(\d{1,3})[–-](\d{1,3})\s+(.+)$/.exec(summary);
+        matches.set(id, { kickoff, score });
+      }
+      event = null;
+    } else if (event) event.push(line);
+  }
+  if (!matches.size) throw new Error("No recognized Vespra matches");
+  return matches;
+}
+
+const vespraName = (name) => String(name || "").normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+function mergeVespraFixture(fixture, match, freshOfficial) {
+  if (!match || fixture.state === "suspended") return fixture;
+  let updated = fixture;
+  if (match.kickoff && !(freshOfficial && fixture.time && !fixture.vespraPreviousSchedule)) {
+    updated = { ...updated, ...match.kickoff, vespraPreviousSchedule: fixture.vespraPreviousSchedule ||
+      { date: fixture.date || "", time: fixture.time || "" } };
+  } else if (!match.kickoff && fixture.vespraPreviousSchedule && fixture.state !== "played") {
+    const { vespraPreviousSchedule, ...rest } = fixture;
+    updated = { ...rest, date: vespraPreviousSchedule.date, time: "" };
+  }
+  if (fixture.state === "pending" && match.score) {
+    const [, home, homeScore, awayScore, away] = match.score;
+    if (vespraName(home) === vespraName(fixture.homeName) && vespraName(away) === vespraName(fixture.awayName)) {
+      updated = { ...updated, homeScore, awayScore, state: "played" };
+    }
+  }
+  return updated;
+}
+
+async function refreshVespraSchedules(snapshot, recentSince) {
+  let checked = 0;
+  let timed = 0;
+  const teams = await Promise.all(snapshot.teams.map(async (team) => {
+    try {
+      if (!/^\d+$/.test(String(team.id))) throw new Error("Invalid team ID");
+      const response = await fetch(`https://vespra.app/cal/${team.id}.ics`, {
+        headers: { accept: "text/calendar" }, signal: AbortSignal.timeout(12000), redirect: "error",
+      });
+      if (!response.ok || !response.headers.get("content-type")?.startsWith("text/calendar")) {
+        throw new Error(`Unexpected calendar response (HTTP ${response.status})`);
+      }
+      const body = await response.text();
+      if (body.length > 512_000) throw new Error("Calendar response is too large");
+      const matches = readVespraEvents(body);
+      const freshOfficial = Date.parse(team.detailsCheckedAt) >= recentSince;
+      const fixtures = team.fixtures.map((fixture) => {
+        const match = matches.get(String(fixture.matchId));
+        if (match?.kickoff) timed++;
+        return mergeVespraFixture(fixture, match, freshOfficial);
+      });
+      if (!team.fixtures.some(({ matchId }) => matches.has(String(matchId)))) throw new Error("No matching club fixtures");
+      const club = new Map(fixtures.filter(({ matchId }) => matchId).map((fixture) => [String(fixture.matchId), fixture]));
+      const rounds = team.league.rounds.map((round) => {
+        if (!Array.isArray(round.fixtures)) return round;
+        const fixtures = round.fixtures.map((fixture) => club.get(String(fixture.matchId)) || fixture);
+        const played = fixtures.filter(({ state }) => state === "played").length;
+        const total = fixtures.length;
+        return { ...round, fixtures, progress: { total, played, pending: total - played, complete: total > 0 && played === total } };
+      });
+      checked++;
+      return { ...team, fixtures, league: { ...team.league, rounds }, vespraCheckedAt: new Date().toISOString() };
+    } catch (error) {
+      console.warn(`Keeping published schedule for ${team.key}: ${error.message}`);
+      return team;
+    }
+  }));
+  console.log(`Vespra: ${checked}/${teams.length} calendars, ${timed} club fixtures with confirmed kickoff times`);
+  return checked ? { ...snapshot, teams, generatedAt: new Date().toISOString() } : snapshot;
+}
+
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const startedAt = Date.now();
 const distRoot = resolve(projectRoot, "dist");
@@ -202,6 +307,7 @@ if (staleResults.size) {
     console.warn(`Official printable calendars unavailable: ${exportError.message}`);
   }
 }
+data = await refreshVespraSchedules(data, recentSince);
 hasFullRounds = validateCalendarSnapshot(data, expectedTeams, { published: true });
 if (hasFullRounds) leagueDetails = makeLeagueDetails(data);
 
