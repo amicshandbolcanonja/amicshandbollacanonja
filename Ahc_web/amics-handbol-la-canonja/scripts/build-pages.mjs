@@ -113,6 +113,53 @@ async function refreshVespraSchedules(snapshot, recentSince) {
   return checked ? { ...snapshot, teams, generatedAt: new Date().toISOString() } : snapshot;
 }
 
+async function addOfficialKickoffs(snapshot) {
+  // The competition page verifies both time and hall for this rescheduled fixture.
+  // The public subscription provides the kickoff but currently omits halls.
+  const verifiedTortosa = { date: "2026-12-19", time: "20:00", venue: "Pavelló Firal de Remolins (Tortosa)" };
+  let loaded = 0;
+  const teams = await Promise.all(snapshot.teams.map(async (team) => {
+    const confirmed = new Map();
+    try {
+      if (!/^\d+$/.test(String(team.id))) throw new Error("Invalid iSquad team");
+      const response = await fetch(`https://balonmano.isquad.es/json/equipo_google_calendar.php?id_equipo=${team.id}`, {
+        headers: { accept: "text/calendar" }, signal: AbortSignal.timeout(8000), redirect: "error",
+      });
+      if (!response.ok || !response.headers.get("content-type")?.startsWith("text/calendar")) throw new Error(`HTTP ${response.status}`);
+      const body = (await response.text()).replace(/\r?\n[ \t]/g, "");
+      if (!body.startsWith("BEGIN:VCALENDAR") || !body.includes("END:VCALENDAR")) throw new Error("Invalid iSquad calendar");
+      for (const [, event] of body.matchAll(/^BEGIN:VEVENT\r?\n([\s\S]*?)^END:VEVENT\r?$/gm)) {
+        const id = /^UID:partido-(\d+)@balonmano\.isquad\.es\r?$/m.exec(event)?.[1];
+        const kickoff = vespraKickoff(event.split(/\r?\n/).find((field) => field.startsWith("DTSTART")));
+        if (id && kickoff) confirmed.set(id, kickoff);
+      }
+      loaded++;
+    } catch (error) {
+      console.warn(`Official subscription unavailable for ${team.key}: ${error.message}`);
+    }
+    const updates = new Map();
+    const fixtures = team.fixtures.map((fixture) => {
+      if (fixture.state === "suspended") return fixture;
+      const id = String(fixture.matchId || "");
+      const correctTortosa = id === "1597534" && !fixture.time ? verifiedTortosa : null;
+      const kickoff = confirmed.get(id) || correctTortosa;
+      if (!kickoff) return fixture;
+      const venue = id === "1597534" && kickoff.date === verifiedTortosa.date && kickoff.time === verifiedTortosa.time
+        ? verifiedTortosa.venue : kickoff.date !== fixture.date ? "" : fixture.venue;
+      const updated = { ...fixture, date: kickoff.date, time: kickoff.time, venue };
+      updates.set(id, updated);
+      return updated;
+    });
+    if (!updates.size) return team;
+    const rounds = team.league.rounds.map((round) => Array.isArray(round.fixtures)
+      ? { ...round, fixtures: round.fixtures.map((fixture) => updates.get(String(fixture.matchId)) || fixture) } : round);
+    return { ...team, fixtures, league: { ...team.league, rounds } };
+  }));
+  console.log(`Official iSquad subscriptions: ${loaded}/${teams.length}`);
+  return teams.some((team, index) => team !== snapshot.teams[index])
+    ? { ...snapshot, teams, generatedAt: new Date().toISOString() } : snapshot;
+}
+
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const startedAt = Date.now();
 const distRoot = resolve(projectRoot, "dist");
@@ -308,6 +355,7 @@ if (staleResults.size) {
   }
 }
 data = await refreshVespraSchedules(data, recentSince);
+data = await addOfficialKickoffs(data);
 hasFullRounds = validateCalendarSnapshot(data, expectedTeams, { published: true });
 if (hasFullRounds) leagueDetails = makeLeagueDetails(data);
 
