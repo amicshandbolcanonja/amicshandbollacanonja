@@ -1,37 +1,37 @@
-name: Vespra calendar connectivity check
+name: Calendar integration preview
 on:
   push:
     branches: ['diagnostic/vespra-calendar']
-permissions: {}
+    paths: ['Ahc_web/amics-handbol-la-canonja/scripts/build-pages.mjs']
+permissions:
+  contents: read
 jobs:
-  check:
+  preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: Ahc_web/amics-handbol-la-canonja
     steps:
-      - name: Read public calendars and count scheduled kickoffs
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm ci --omit=dev --ignore-scripts
+      - run: npm test
+      - run: npm run build:pages
+      - name: Check generated data and pending kickoffs
         run: |
-          python3 - <<'PY'
-          import json, re
-          from concurrent.futures import ThreadPoolExecutor
-          from urllib.request import urlopen
-
-          site = 'https://amicshandbolcanonja.github.io/amicshandbollacanonja/api/data.json'
-          with urlopen(site, timeout=15) as response:
-              teams = json.load(response)['teams']
-          assert len(teams) == 9, f'Expected 9 teams, got {len(teams)}'
-
-          def check(team):
-              team_id = str(team['id'])
-              assert team_id.isdecimal()
-              with urlopen('https://vespra.app/cal/' + team_id + '.ics', timeout=20) as response:
-                  data = response.read().decode()
-              assert data.startswith('BEGIN:VCALENDAR'), team['key']
-              events = data.split('BEGIN:VEVENT')[1:]
-              starts = [line for line in data.splitlines() if re.fullmatch('DTSTART(?:;[^:]+)?:[0-9]{8}T[0-9]{6}Z?', line)]
-              assert events and starts, team['key']
-              return team['key'], len(events), len(starts)
-
-          with ThreadPoolExecutor(max_workers=4) as pool:
-              for name, events, times in pool.map(check, teams):
-                  print(f'{name}: {events} matches, {times} with kickoff times', flush=True)
-          PY
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const data = JSON.parse(readFileSync('dist/api/data.json'));
+          assert.equal(data.teams.filter(t => t.vespraCheckedAt).length, 9);
+          const senior = data.teams.find(t => t.key === 'senior-masculi');
+          const first = senior.fixtures.find(f => f.matchId === '1597441');
+          const pending = senior.fixtures.find(f => f.matchId === '1597534');
+          assert.equal(first.time, '19:00');
+          if (!pending.time) assert.match(readFileSync('dist/index.html', 'utf8'), /Hora pendent/);
+          assert.ok(senior.league.rounds.some(r => r.fixtures?.some(f => f.matchId === first.matchId && f.time === first.time)));
+          console.log('Verified nine teams, one real kickoff, and consistent league cards. Tortosa:', pending.time || 'pending');
+          JS
