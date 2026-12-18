@@ -1,37 +1,24 @@
-name: Calendar integration preview
+name: Official calendar connectivity diagnosis
 on:
   push:
     branches: ['diagnostic/vespra-calendar']
-    paths: ['Ahc_web/amics-handbol-la-canonja/scripts/build-pages.mjs']
-permissions:
-  contents: read
+    paths: ['.github/workflows/diagnose-vespra.yml']
+permissions: {}
 jobs:
-  preview:
+  connectivity:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
-    defaults:
-      run:
-        working-directory: Ahc_web/amics-handbol-la-canonja
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - run: npm ci --omit=dev --ignore-scripts
-      - run: npm test
-      - run: npm run build:pages
-      - name: Check generated data and pending kickoffs
+      - name: Compare ordinary public calendar requests
         run: |
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import { readFileSync } from 'node:fs';
-          const data = JSON.parse(readFileSync('dist/api/data.json'));
-          assert.equal(data.teams.filter(t => t.vespraCheckedAt).length, 9);
-          const senior = data.teams.find(t => t.key === 'senior-masculi');
-          const first = senior.fixtures.find(f => f.matchId === '1597441');
-          const pending = senior.fixtures.find(f => f.matchId === '1597534');
-          assert.equal(first.time, '19:00');
-          if (!pending.time) assert.match(readFileSync('dist/index.html', 'utf8'), /Hora pendent/);
-          assert.ok(senior.league.rounds.some(r => r.fixtures?.some(f => f.matchId === first.matchId && f.time === first.time)));
-          console.log('Verified nine teams, one real kickoff, and consistent league cards. Tortosa:', pending.time || 'pending');
-          JS
+          for name in official-team official-competition vespra; do
+            case "$name" in
+              official-team) url='https://balonmano.isquad.es/json/equipo_google_calendar.php?id_equipo=222243' ;;
+              official-competition) url='https://balonmano.isquad.es/json/competicion_google_calendar.php?id_competicion=211808' ;;
+              vespra) url='https://vespra.app/cal/222243.ics' ;;
+            esac
+            echo "$name"
+            if curl --silent --show-error --fail --connect-timeout 8 --max-time 12 --output "$name.ics" --write-out 'HTTP %{http_code}; type %{content_type}; DNS %{time_namelookup}s; connection %{time_connect}s; total %{time_total}s\n' "$url"; then
+              grep -c '^BEGIN:VEVENT' "$name.ics" || true
+            fi
+          done
