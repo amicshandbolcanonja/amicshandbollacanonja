@@ -1403,12 +1403,17 @@
       }
 
       function resultsCheckedLabel(team) {
+        const scheduleNote = team.scheduleUnavailable
+          ? '<p>' + (language === "ca"
+            ? "No hem pogut comprovar els horaris amb la Federació. Poden estar desactualitzats."
+            : "No hemos podido comprobar los horarios con la Federación. Pueden estar desactualizados.") + '</p>'
+          : "";
         const checkedAt = new Date(team.resultsCheckedAt || siteData.generatedAt);
         const date = new Intl.DateTimeFormat(language + "-ES", {
           dateStyle: "short", timeStyle: "short", timeZone: "Europe/Madrid",
         }).format(checkedAt);
         const label = language === "ca" ? "Resultats consultats el " : "Resultados consultados el ";
-        return '<p>' + label + '<time datetime="' + checkedAt.toISOString() + '">' + escapeHtml(date) + '</time></p>';
+        return scheduleNote + '<p>' + label + '<time datetime="' + checkedAt.toISOString() + '">' + escapeHtml(date) + '</time></p>';
       }
 
       function teamRounds(team) {
@@ -1773,9 +1778,8 @@
         const index = snapshot.teams.findIndex((team) => team.key === activeTeamKey);
         const team = snapshot.teams[index];
         if (!team?.league?.rounds?.length) return;
-        const checkedAt = Date.parse(team.resultsCheckedAt || snapshot.generatedAt);
         const now = Date.now();
-        const lastCheck = Math.max(checkedAt, liveResultAttempts.get(team.key) || 0);
+        const lastCheck = liveResultAttempts.get(team.key) || 0;
         const untilNextCheck = lastCheck + calendarRefreshInterval - now;
         if (untilNextCheck > 0) {
           liveResultsTimer = setTimeout(refreshLiveResults, untilNextCheck);
@@ -1785,10 +1789,17 @@
         liveResultsTimer = setTimeout(refreshLiveResults, calendarRefreshInterval);
         try {
           const { refreshTeamResults } = await import(liveResultsUrl);
-          const updated = await refreshTeamResults(team, snapshot.detailsGeneratedAt || snapshot.generatedAt);
-          if (siteData !== snapshot) return;
-          snapshot.teams[index] = updated;
-          if (activeTeamKey === team.key && (scheduleView === "round" || scheduleView === "season")) renderPanels();
+          let scheduleUnavailable = false;
+          const show = (next) => {
+            if (siteData !== snapshot) return;
+            snapshot.teams[index] = { ...next, scheduleUnavailable };
+            if (activeTeamKey === team.key && (scheduleView === "round" || scheduleView === "season")) renderPanels();
+          };
+          const updated = await refreshTeamResults(team, snapshot.detailsGeneratedAt || snapshot.generatedAt, (next, error) => {
+            scheduleUnavailable = Boolean(error);
+            show(next || team);
+          });
+          show(updated);
         } catch {
           // Keep the latest validated calendar and retry at the next refresh.
         }
