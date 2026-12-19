@@ -1403,15 +1403,21 @@
       }
 
       function resultsCheckedLabel(team) {
+        const formatter = new Intl.DateTimeFormat(language + "-ES", {
+          dateStyle: "short", timeStyle: "short", timeZone: "Europe/Madrid",
+        });
+        const lastSchedule = new Date(team.scheduleCheckedAt);
         const scheduleNote = team.scheduleUnavailable
-          ? '<p>' + (language === "ca"
-            ? "No hem pogut comprovar els horaris amb la Federació. Poden estar desactualitzats."
-            : "No hemos podido comprobar los horarios con la Federación. Pueden estar desactualizados.") + '</p>'
+          ? '<p>' + (Number.isFinite(+lastSchedule)
+            ? (language === "ca" ? "Últims horaris oficials comprovats el " : "Últimos horarios oficiales comprobados el ")
+              + '<time datetime="' + lastSchedule.toISOString() + '">' + escapeHtml(formatter.format(lastSchedule)) + '</time>'
+              + (language === "ca" ? ". Ara no s’han pogut actualitzar." : ". Ahora no se han podido actualizar.")
+            : language === "ca"
+              ? "No hem pogut comprovar els horaris amb la Federació. Poden estar desactualitzats."
+              : "No hemos podido comprobar los horarios con la Federación. Pueden estar desactualizados.") + '</p>'
           : "";
         const checkedAt = new Date(team.resultsCheckedAt || siteData.generatedAt);
-        const date = new Intl.DateTimeFormat(language + "-ES", {
-          dateStyle: "short", timeStyle: "short", timeZone: "Europe/Madrid",
-        }).format(checkedAt);
+        const date = formatter.format(checkedAt);
         const label = language === "ca" ? "Resultats consultats el " : "Resultados consultados el ";
         return scheduleNote + '<p>' + label + '<time datetime="' + checkedAt.toISOString() + '">' + escapeHtml(date) + '</time></p>';
       }
